@@ -11,8 +11,11 @@ jobs:
       - name: Unpack source zip
         run: |
           unzip -o nanplayer-source-v0.2.3.zip
-          mv .github/workflows/build.yml .github/workflows/build.yml.txt
-          mv .github/workflows/ci.yml .github/workflows/ci.yml.txt
+          for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -e "$f" ] || continue
+            b=$(basename "$f")
+            if [ "$b" != "unpack.yml" ]; then mv "$f" "workflow-$b.txt"; fi
+          done
           rm nanplayer-source-v0.2.3.zip
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
