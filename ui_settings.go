@@ -933,6 +933,9 @@ func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 			if errors.Is(err, app.ErrUpdateChecksum) {
 				notice = "无法验证安装包的 SHA-256 校验值，已停止安装"
 			}
+			if errors.Is(err, app.ErrUpdateNotReady) {
+				notice = "更新包还没准备好或网络不通，稍后再试"
+			}
 			s.finishUpdate(ctx, err, notice)
 			return
 		}

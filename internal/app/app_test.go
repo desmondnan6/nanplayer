@@ -20,6 +20,7 @@ import (
 // path stays non-degraded in tests.
 func TestMain(m *testing.M) {
 	secrets.RegisterPlatform(func() secrets.Store { return secrets.NewMemory() })
+	checksumRetryDelay = 0
 	os.Exit(m.Run())
 }
 

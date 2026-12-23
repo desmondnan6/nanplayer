@@ -22,9 +22,19 @@ import (
 // cannot fill the phone.
 const maxUpdateBytes int64 = 256 << 20
 
-// ErrUpdateChecksum means the release checksum is unavailable, ambiguous,
-// or does not match the downloaded APK.
+// ErrUpdateChecksum means the release checksum is ambiguous or does
+// not match the downloaded APK.
 var ErrUpdateChecksum = errors.New("update download: cannot verify APK checksum")
+
+// ErrUpdateNotReady means the checksum file itself could not be
+// fetched (network failure, or the release assets are still being
+// uploaded after the tag appeared). Retrying later can succeed,
+// unlike a checksum mismatch.
+var ErrUpdateNotReady = errors.New("update download: checksum not available yet")
+
+// checksumRetryDelay is the first pause between checksum fetch
+// attempts; it doubles each retry. Tests set it to zero.
+var checksumRetryDelay = 3 * time.Second
 
 var errNotAPK = errors.New("update download: not an apk")
 
@@ -33,7 +43,7 @@ var errUpdateUnavailable = errors.New("update download: asset unavailable")
 func installerVersion(rawURL, prefix, suffix string) string {
 	tail, ok := strings.CutPrefix(rawURL, prefix)
 	v, name, found := strings.Cut(tail, "/")
-	if !ok || !found || !mobileVersion(v) || name != "nanplayer-v"+v+suffix {
+	if !ok || !found || !mobileVersion(v) || !strings.EqualFold(name, "nanplayer-v"+v+suffix) {
 		return ""
 	}
 	return v
@@ -47,19 +57,21 @@ func DirectIPA(rawURL string) bool {
 		installerVersion(rawURL, githubDownload, ".ipa") != ""
 }
 
-func apkSources(rawURL string) (string, []string) {
+func apkSources(rawURL string) (string, string, []string) {
 	sources := []string{primaryOrigin + mobilePath, backupOrigin + mobilePath, githubDownload}
 	for i, prefix := range sources {
 		if v := installerVersion(rawURL, prefix, ".apk"); v != "" {
-			return v, sources[i:]
+			// Preserve the published filename's case (a release once
+			// shipped NanPlayer-vX.apk); mirrors use the same name.
+			return v, path.Base(strings.TrimPrefix(rawURL, prefix)), sources[i:]
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // DirectAPK reports whether the installer can handle this release URL.
 func DirectAPK(rawURL string) bool {
-	v, _ := apkSources(rawURL)
+	v, _, _ := apkSources(rawURL)
 	return v != ""
 }
 
@@ -76,11 +88,11 @@ func DownloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 }
 
 func downloadRelease(ctx context.Context, rawURL, dest string, progress func(written, total int64), transport http.RoundTripper) error {
-	v, sources := apkSources(rawURL)
+	v, name, sources := apkSources(rawURL)
 	if v == "" {
 		return errors.New("update download: refused url")
 	}
-	asset := v + "/nanplayer-v" + v + ".apk"
+	asset := v + "/" + name
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
@@ -151,9 +163,15 @@ func downloadFrom(ctx context.Context, rawURL, dest string, progress func(writte
 	// Resolve the checksum alongside that asset before following any redirects.
 	sums := u.JoinPath("..", "SHA256SUMS")
 	sums.RawQuery, sums.Fragment = "", ""
-	manifestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	want, err := releaseChecksum(manifestCtx, client, sums.String(), path.Base(u.Path))
-	cancel()
+	sumsURLs := []string{sums.String()}
+	if base := path.Base(u.Path); base != strings.ToLower(base) {
+		// Historical capitalized-asset releases paired the APK with
+		// SHA256SUMS.txt; canonical releases only use SHA256SUMS.
+		sumsTxt := u.JoinPath("..", "SHA256SUMS.txt")
+		sumsTxt.RawQuery, sumsTxt.Fragment = "", ""
+		sumsURLs = append(sumsURLs, sumsTxt.String())
+	}
+	want, err := fetchChecksum(ctx, client, sumsURLs, path.Base(u.Path))
 	if err != nil {
 		return err
 	}
@@ -434,16 +452,55 @@ func updateAsset(ctx context.Context, client *http.Client, rawURL, accept string
 	return resp, nil
 }
 
+// fetchChecksum retries transient fetch failures: on mainland
+// networks github.com often needs more than a few seconds, and the
+// tag (which the update check can see via jsDelivr) appears minutes
+// before CI finishes uploading SHA256SUMS, so an early attempt gets
+// a 404. A fetched but invalid checksum file is not retried.
+func fetchChecksum(ctx context.Context, client *http.Client, rawURLs []string, name string) ([]byte, error) {
+	delay := checksumRetryDelay
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
+			delay *= 2
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		var sum []byte
+		for _, rawURL := range rawURLs {
+			sum, err = releaseChecksum(attemptCtx, client, rawURL, name)
+			if err == nil || !errors.Is(err, errUpdateUnavailable) {
+				break
+			}
+		}
+		cancel()
+		if err == nil {
+			return sum, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !errors.Is(err, errUpdateUnavailable) {
+			return nil, err
+		}
+	}
+	return nil, err
+}
+
 func releaseChecksum(ctx context.Context, client *http.Client, rawURL, name string) ([]byte, error) {
 	resp, err := updateAsset(ctx, client, rawURL, "text/plain, application/octet-stream")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUpdateChecksum, err)
+		return nil, fmt.Errorf("%w: %w", ErrUpdateNotReady, err)
 	}
 	defer resp.Body.Close()
 	const limit = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUpdateChecksum, errUpdateUnavailable)
+		return nil, fmt.Errorf("%w: %w", ErrUpdateNotReady, errUpdateUnavailable)
 	}
 	if len(data) > limit {
 		return nil, ErrUpdateChecksum
@@ -459,7 +516,7 @@ func releaseChecksum(ctx context.Context, client *http.Client, rawURL, name stri
 		// files, broken rows) are ignored. A record for this APK with
 		// a bad or repeated digest still fails the whole check.
 		const width = sha256.Size * 2
-		if len(line) <= width+2 || line[width] != ' ' || (line[width+1] != ' ' && line[width+1] != '*') || line[width+2:] != name {
+		if len(line) <= width+2 || line[width] != ' ' || (line[width+1] != ' ' && line[width+1] != '*') || !strings.EqualFold(strings.TrimPrefix(line[width+2:], "./"), name) {
 			continue
 		}
 		decoded, decErr := hex.DecodeString(line[:width])

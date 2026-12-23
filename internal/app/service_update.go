@@ -17,7 +17,7 @@ import (
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.2.13"
+const Version = "0.2.15"
 
 // The releases list includes published prereleases used to distribute betas.
 const updateLatestURL = "https://api.github.com/repos/xu619231923-hash/nanplayer/releases?per_page=20"
@@ -286,7 +286,7 @@ func availableUpdate(releases []ghRelease, platform string, stable UpdateInfo) U
 			}
 			name := strings.ToLower(a.Name)
 			// Nonstandard historical assets still have the manual release page.
-			if platform != "ios" && a.Name == "nanplayer-v"+version+".apk" && installerVersion(a.BrowserDownloadURL, githubDownload, ".apk") == version {
+			if platform != "ios" && strings.EqualFold(a.Name, "nanplayer-v"+version+".apk") && installerVersion(a.BrowserDownloadURL, githubDownload, ".apk") == version {
 				info.DownloadURL = a.BrowserDownloadURL
 			}
 			if strings.HasSuffix(name, suffix) {

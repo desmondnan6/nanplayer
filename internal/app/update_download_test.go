@@ -191,8 +191,12 @@ func TestDownloadUpdateRequiresMatchingChecksum(t *testing.T) {
 			dir := t.TempDir()
 			dest := filepath.Join(dir, "update.apk")
 			err := downloadUpdate(context.Background(), srv.URL+"/xiaomu.apk", dest, nil, srv.Client(), allowLocal, maxUpdateBytes)
-			if !errors.Is(err, ErrUpdateChecksum) {
-				t.Fatalf("got %v, want checksum error", err)
+			wantErr := ErrUpdateChecksum
+			if tc.status != http.StatusOK {
+				wantErr = ErrUpdateNotReady
+			}
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("got %v, want %v", err, wantErr)
 			}
 			files, err := os.ReadDir(dir)
 			if err != nil || len(files) != 0 {
@@ -749,7 +753,7 @@ func TestDownloadUpdateManifestFailureKeepsPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := downloadUpdate(context.Background(), raw, dest, nil, srv.Client(), allowLocal, maxUpdateBytes)
-	if !errors.Is(err, ErrUpdateChecksum) {
+	if !errors.Is(err, ErrUpdateNotReady) {
 		t.Fatalf("err = %v", err)
 	}
 	got, err := os.ReadFile(dest + ".part")
@@ -1135,5 +1139,99 @@ func TestRoutesCannotSupplyReleaseBytes(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The tag can be visible (via the jsDelivr fallback check) minutes
+// before CI uploads SHA256SUMS; early checksum fetches 404 and must
+// be retried, and a persistently missing checksum file reports
+// ErrUpdateNotReady rather than a checksum mismatch.
+func TestChecksumFetchRetriesUntilAssetsUploaded(t *testing.T) {
+	const apk = "PK\x03\x04payload"
+	const name = "nanplayer-v1.2.3.apk"
+	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(apk)), name)
+	for _, tc := range []struct {
+		name     string
+		missing  int // 404 responses before sums appear; -1 = never
+		wantErr  error
+		wantFile bool
+	}{
+		{"appears after retries", 2, nil, true},
+		{"never appears", -1, ErrUpdateNotReady, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sumsHits := 0
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				res := &http.Response{Request: r, StatusCode: 200, Header: make(http.Header)}
+				switch r.URL.String() {
+				case githubDownload + "1.2.3/SHA256SUMS", githubDownload + "1.2.3/SHA256SUMS.txt":
+					sumsHits++
+					if tc.missing < 0 || sumsHits <= tc.missing {
+						res.StatusCode = 404
+						res.Body = io.NopCloser(strings.NewReader(""))
+						return res, nil
+					}
+					res.Body = io.NopCloser(strings.NewReader(sums))
+				case githubDownload + "1.2.3/" + name:
+					res.Body = io.NopCloser(strings.NewReader(apk))
+				default:
+					t.Fatal("unexpected request")
+				}
+				return res, nil
+			})
+			dest := filepath.Join(t.TempDir(), "update.apk")
+			err := downloadRelease(context.Background(), githubDownload+"1.2.3/"+name, dest, nil, transport)
+			if tc.wantErr == nil && err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err=%v, want %v", err, tc.wantErr)
+			}
+			if errors.Is(err, ErrUpdateChecksum) {
+				t.Fatalf("missing checksum file reported as mismatch: %v", err)
+			}
+			body, readErr := os.ReadFile(dest)
+			if tc.wantFile && (readErr != nil || string(body) != apk) {
+				t.Fatalf("body=%q err=%v", body, readErr)
+			}
+			if !tc.wantFile && !os.IsNotExist(readErr) {
+				t.Fatal("installer saved without checksum")
+			}
+		})
+	}
+}
+
+// A release once shipped NanPlayer-vX.apk + SHA256SUMS.txt instead of
+// the canonical lowercase names; the updater must still verify and
+// download it rather than report a checksum failure.
+func TestDownloadCapitalizedAssetAndSumsTxt(t *testing.T) {
+	const apk = "PK\x03\x04payload"
+	const name = "NanPlayer-v1.2.3.apk"
+	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(apk)), name)
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		res := &http.Response{Request: r, StatusCode: 200, Header: make(http.Header)}
+		switch r.URL.String() {
+		case githubDownload + "1.2.3/SHA256SUMS.txt":
+			res.Body = io.NopCloser(strings.NewReader(sums))
+		case githubDownload + "1.2.3/" + name:
+			res.Body = io.NopCloser(strings.NewReader(apk))
+		case githubDownload + "1.2.3/SHA256SUMS":
+			res.StatusCode = 404
+			res.Body = io.NopCloser(strings.NewReader(""))
+		default:
+			t.Fatal("unexpected request")
+		}
+		return res, nil
+	})
+	if !DirectAPK(githubDownload + "1.2.3/" + name) {
+		t.Fatal("capitalized asset not recognized")
+	}
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	if err := downloadRelease(context.Background(), githubDownload+"1.2.3/"+name, dest, nil, transport); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(dest)
+	if err != nil || string(body) != apk {
+		t.Fatalf("body=%q err=%v", body, err)
 	}
 }
