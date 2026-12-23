@@ -1,0 +1,58 @@
+name: Unpack source zip
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unpack and commit source
+        run: |
+          set -e
+          ZIP="nanplayer-source-v0.2.8.zip"
+          test -f "$ZIP"
+          mkdir -p /tmp/nanplayer-src
+          unzip -q -o "$ZIP" -d /tmp/nanplayer-src
+          SRC="/tmp/nanplayer-src"
+          if [ ! -f "$SRC/mygo.json" ]; then
+            FOUND=$(find /tmp/nanplayer-src -maxdepth 3 -name mygo.json | head -n 1)
+            if [ -n "$FOUND" ]; then SRC=$(dirname "$FOUND"); fi
+          fi
+          echo "Source dir: $SRC"
+          ls -la "$SRC"
+          grep -q "0.2.8" "$SRC/mygo.json"
+          rsync -a --delete --exclude '.git' --exclude "$ZIP" --exclude '.github/workflows/unpack.yml' "$SRC"/ ./
+          printf '# NanPlayer\n\n安卓/iOS 聚合播放器\n\n[下载 Release](https://github.com/xu619231923-hash/nanplayer/releases)\n' > README.md
+          rm -f "$ZIP" .github/workflows/unpack.yml
+          for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -e "$f" ] || continue
+            if ! git cat-file -e "HEAD:$f" 2>/dev/null || ! git diff --quiet HEAD -- "$f"; then
+              base=$(basename "$f")
+              name="${base%.*}"
+              echo "Workflow changed, saving as workflow-$name.txt: $f"
+              if git cat-file -e "HEAD:$f" 2>/dev/null; then
+                git show "HEAD:$f" > "$f.orig"
+                mv "$f" "workflow-$name.txt"
+                mv "$f.orig" "$f"
+              else
+                mv "$f" "workflow-$name.txt"
+              fi
+            fi
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "NanPlayer v0.2.8 表单全屏页、键盘焦点与密码快捷输入修复"
+          git push origin HEAD:main
