@@ -870,8 +870,12 @@ func TestDirectInstallers(t *testing.T) {
 			}
 		}
 	}
-	for _, prefix := range []string{cnbDownload, githubDownload, "https://github.com/other/repo/releases/download/v"} {
-		if DirectIPA(prefix+"1.2.3/nanplayer-v1.2.3.ipa") || (prefix != githubDownload && DirectAPK(prefix+"1.2.3/nanplayer-v1.2.3.apk")) {
+	// NanPlayer publishes on GitHub Releases: both installers count.
+	if !DirectIPA(githubDownload+"1.2.3/nanplayer-v1.2.3.ipa") || !DirectAPK(githubDownload+"1.2.3/nanplayer-v1.2.3.apk") {
+		t.Fatal("github release installers not recognized")
+	}
+	for _, prefix := range []string{cnbDownload, "https://github.com/other/repo/releases/download/v"} {
+		if DirectIPA(prefix+"1.2.3/nanplayer-v1.2.3.ipa") || DirectAPK(prefix+"1.2.3/nanplayer-v1.2.3.apk") {
 			t.Fatal("unexpected upstream entry")
 		}
 	}

@@ -23,7 +23,7 @@ import (
 func TestExternalUpdateURL(t *testing.T) {
 	apkInfo := &app.UpdateInfo{
 		HasPackage:  true,
-		ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+		ReleaseURL:  "https://github.com/xu619231923-hash/nanplayer/releases/tag/v9.9.9",
 		DownloadURL: "https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.apk",
 	}
 	if got := externalUpdateURL(apkInfo, "ios"); got != apkInfo.ReleaseURL {
@@ -34,12 +34,12 @@ func TestExternalUpdateURL(t *testing.T) {
 	}
 
 	for _, directIPA := range []string{
-		"https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa",
-		"https://xiaomu.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa",
+		"https://github.com/xu619231923-hash/nanplayer/releases/download/v9.9.9/nanplayer-v9.9.9.ipa",
+		"https://cdn.jsdelivr.net/gh/xu619231923-hash/nanplayer@main/mobile/v9.9.9/nanplayer-v9.9.9.ipa",
 	} {
 		ipaInfo := &app.UpdateInfo{
 			HasPackage:  true,
-			ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+			ReleaseURL:  "https://github.com/xu619231923-hash/nanplayer/releases/tag/v9.9.9",
 			DownloadURL: directIPA,
 		}
 		if got := externalUpdateURL(ipaInfo, "ios"); got != directIPA {
@@ -48,14 +48,14 @@ func TestExternalUpdateURL(t *testing.T) {
 	}
 
 	for _, fallbackURL := range []string{
-		"https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
-		"https://github.com/arixbit/xiaomu-mobile/releases/download/v9.9.9/xiaomu-9.9.9.ipa",
-		"https://example.com/mobile/v9.9.9/xiaomu-9.9.9.ipa",
-		"https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa?x=1",
+		"https://github.com/xu619231923-hash/nanplayer/releases/tag/v9.9.9",
+		"https://github.com/xu619231923-hash/nanplayer/releases/download/v9.9.9/xiaomu-9.9.9.ipa",
+		"https://example.com/mobile/v9.9.9/nanplayer-v9.9.9.ipa",
+		"https://github.com/xu619231923-hash/nanplayer/releases/download/v9.9.9/nanplayer-v9.9.9.ipa?x=1",
 	} {
 		info := &app.UpdateInfo{
 			HasPackage:  true,
-			ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+			ReleaseURL:  "https://github.com/xu619231923-hash/nanplayer/releases/tag/v9.9.9",
 			DownloadURL: fallbackURL,
 		}
 		if got := externalUpdateURL(info, "ios"); got != info.ReleaseURL {
@@ -69,8 +69,8 @@ func TestIOSUpdateCopy(t *testing.T) {
 	direct := &app.UpdateInfo{
 		HasUpdate:   true,
 		HasPackage:  true,
-		ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
-		DownloadURL: "https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa",
+		ReleaseURL:  "https://github.com/xu619231923-hash/nanplayer/releases/tag/v9.9.9",
+		DownloadURL: "https://github.com/xu619231923-hash/nanplayer/releases/download/v9.9.9/nanplayer-v9.9.9.ipa",
 	}
 	if got := s.updateActionLabelFor(direct, "ios"); got != "下载 IPA（需自签）" {
 		t.Fatalf("iOS direct IPA label = %q, want 下载 IPA（需自签）", got)
@@ -80,7 +80,7 @@ func TestIOSUpdateCopy(t *testing.T) {
 	}
 
 	backupDirect := *direct
-	backupDirect.DownloadURL = "https://xiaomu.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa"
+	backupDirect.DownloadURL = "https://cdn.jsdelivr.net/gh/xu619231923-hash/nanplayer@main/mobile/v9.9.9/nanplayer-v9.9.9.ipa"
 	if got := s.updateActionLabelFor(&backupDirect, "ios"); got != "下载 IPA（需自签）" {
 		t.Fatalf("iOS backup direct IPA label = %q, want 下载 IPA（需自签）", got)
 	}
@@ -88,8 +88,8 @@ func TestIOSUpdateCopy(t *testing.T) {
 	ghFallback := &app.UpdateInfo{
 		HasUpdate:   true,
 		HasPackage:  true,
-		ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
-		DownloadURL: "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+		ReleaseURL:  "https://github.com/xu619231923-hash/nanplayer/releases/tag/v9.9.9",
+		DownloadURL: "https://github.com/xu619231923-hash/nanplayer/releases/tag/v9.9.9",
 	}
 	if got := s.updateActionLabelFor(ghFallback, "ios"); got != "查看发布页" {
 		t.Fatalf("iOS GitHub fallback label = %q, want 查看发布页", got)
@@ -101,7 +101,7 @@ func TestIOSUpdateCopy(t *testing.T) {
 	apkURL := &app.UpdateInfo{
 		HasUpdate:   true,
 		HasPackage:  true,
-		ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+		ReleaseURL:  "https://github.com/xu619231923-hash/nanplayer/releases/tag/v9.9.9",
 		DownloadURL: "https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.apk",
 	}
 	if got := s.updateActionLabelFor(apkURL, "ios"); got != "查看发布页" {

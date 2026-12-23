@@ -545,7 +545,7 @@ func (s *shell) panLoginSheet(openWebsite func(string) error) {
 			}
 		}))
 		fieldLabel(label)
-		fieldInput(&s.settings.panCredential, label).Password(true).Label("授权凭证").Disabled(busy)
+		fieldInput(&s.settings.panCredential, label).Password(true).Keyboard(ui.KeyboardASCII).Autocorrect(false).Capitalize(ui.CapitalizeNone).Label("授权凭证").Disabled(busy)
 		ghostButton("从剪贴板粘贴").Disabled(busy).OnClick(s.action(func() {
 			value := strings.TrimSpace(c.Clipboard().Text())
 			if value == "" {
@@ -577,7 +577,7 @@ func (s *shell) closePanLogin() {
 }
 
 func (s *shell) savePanCredential(state app.PanProviderState) {
-	value, msg := normalizeDriveCredential(state.Provider, s.settings.panCredential)
+	value, msg := normalizeDriveCredential(state.Provider, cleanSecret(syncInput(&s.settings.panCredential)))
 	if msg != "" {
 		s.settings.panError = msg
 		return

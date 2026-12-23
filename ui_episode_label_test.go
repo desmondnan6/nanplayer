@@ -144,7 +144,10 @@ func TestExpandedLongTitleKeepsNumberedEpisodesInFiveColumns(t *testing.T) {
 	sixth, sixthOK := tt.Find("六")
 	long, longOK := tt.Find(title)
 	last, lastOK := tt.Find("7")
-	if !firstOK || !fifthOK || !sixthOK || first.Y != fifth.Y || sixth.Y <= first.Y ||
+	// The selected label is bold, so its text box can sit 1px lower
+	// than its neighbours depending on font metrics; row membership
+	// is what matters here.
+	if !firstOK || !fifthOK || !sixthOK || math.Abs(float64(first.Y-fifth.Y)) > 1 || sixth.Y <= first.Y+1 ||
 		math.Abs(float64(fifth.X+fifth.W+episodeChipPadX+1-width)) > 0.1 {
 		t.Fatalf("the first five numbers must fill one row, with the sixth on the next row: first %+v fifth %+v sixth %+v", first, fifth, sixth)
 	}
@@ -180,14 +183,14 @@ func TestExpandedDigitLabelsOverThreeDigitsUseFullRows(t *testing.T) {
 		t.Fatal("missing first episode")
 	}
 	for _, label := range []string{"02", "123", "１２４", "五"} {
-		if box, ok := tt.Find(label); !ok || box.Y != first.Y {
+		if box, ok := tt.Find(label); !ok || math.Abs(float64(box.Y-first.Y)) > 1 {
 			t.Fatalf("short episode %q should fit on the first row: %+v", label, box)
 		}
 	}
 	previous := first
 	for _, label := range names[5:] {
 		box, ok := tt.Find(label)
-		if !ok || box.Y <= previous.Y || math.Abs(float64(box.W+2*episodeWideChipPadX+2-width)) > 0.1 || box.H != first.H {
+		if !ok || box.Y <= previous.Y || math.Abs(float64(box.W+2*episodeWideChipPadX+2-width)) > 0.1 || math.Abs(float64(box.H-first.H)) > 2 {
 			t.Fatalf("long episode %q should fit on one full-width row: %+v", label, box)
 		}
 		previous = box

@@ -41,10 +41,12 @@ func installerVersion(rawURL, prefix, suffix string) string {
 	return v
 }
 
-// DirectIPA recognizes only the two stable, versioned IPA entry points.
+// DirectIPA recognizes the stable, versioned IPA entry points,
+// including the GitHub Release asset NanPlayer actually publishes.
 func DirectIPA(rawURL string) bool {
 	return installerVersion(rawURL, primaryOrigin+mobilePath, ".ipa") != "" ||
-		installerVersion(rawURL, backupOrigin+mobilePath, ".ipa") != ""
+		installerVersion(rawURL, backupOrigin+mobilePath, ".ipa") != "" ||
+		installerVersion(rawURL, githubDownload, ".ipa") != ""
 }
 
 func apkSources(rawURL string) (string, []string) {

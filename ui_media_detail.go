@@ -726,7 +726,7 @@ func (s *shell) detailBody(d *mediaDetailState, item mediaserver.Item) {
 	case !canPlay:
 		label = "暂无可播放的剧集"
 	}
-	play := ui.Row().Style(style.Width(style.Fill), style.Margin(2, 10, 0, 10), style.Height(54),
+	play := ui.Row().Style(style.Margin(2, 10, 0, 10), style.Height(54),
 		style.Justify(style.Center), style.Align(style.Center), style.Gap(10),
 		style.Background(style.RGB(255, 255, 255)), style.Radius(999))
 	play.Children(func() {

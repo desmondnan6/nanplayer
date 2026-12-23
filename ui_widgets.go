@@ -7,6 +7,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -204,6 +205,12 @@ func fieldLabel(label string) {
 // is an external reset (form cleared, query cleared) and wins.
 var inputDrafts = map[*string]*ui.Signal[string]{}
 
+// passwordInputs marks bound fields that are passwords, and
+// inputPrev remembers each field's text at the last change, so a
+// whole-string IME commit can be told apart from typing.
+var passwordInputs = map[*string]bool{}
+var inputPrev = map[*string]string{}
+
 func textInput(value *string) *ui.TextInputElement {
 	draft, ok := inputDrafts[value]
 	if !ok {
@@ -212,7 +219,72 @@ func textInput(value *string) *ui.TextInputElement {
 	} else if draft.Peek() != *value {
 		draft.Set(*value)
 	}
-	return ui.TextInput(draft).OnChange(func() { *value = draft.Peek() })
+	inputPrev[value] = draft.Peek()
+	return ui.TextInput(draft).OnChange(func() {
+		next := draft.Peek()
+		if passwordInputs[value] {
+			if fixed := dedupeComposingCommit(inputPrev[value], next); fixed != next {
+				next = fixed
+				inputPrev[value] = next // before Set: its OnChange must not dedupe again
+				draft.Set(next)
+			}
+		}
+		inputPrev[value] = next
+		*value = next
+	})
+}
+
+// dedupeComposingCommit fixes an IME quick-phrase commit in a
+// password field. The user types the first letter(s) to bring up
+// the candidate; those letters are already committed to the field
+// (the editor has no composing region to replace), so tapping the
+// candidate appends the whole secret after them — mask and eye
+// both showed first-letter + whole password, one character too
+// many, and login failed. A commit is a multi-character jump in
+// one change whose inserted text starts with everything typed so
+// far; drop the typed prefix so the candidate replaces it.
+// Character-by-character typing (one rune per change, repeated
+// first letters included) never matches and is left alone.
+func dedupeComposingCommit(prev, next string) string {
+	if prev == "" || !strings.HasPrefix(next, prev) {
+		return next
+	}
+	inserted := next[len(prev):]
+	if len([]rune(inserted)) <= 1 || !strings.HasPrefix(inserted, prev) {
+		return next
+	}
+	return inserted
+}
+
+// syncInput pulls the field's current text from its draft signal into
+// the bound value and returns it. Typing writes through OnChange, but
+// a whole-string commit (IME quick phrase, clipboard paste, autofill)
+// can land in the draft without the bound value following before the
+// user taps submit — the mask showed the full text while login sent
+// the stale value. Submit handlers read through here so what is
+// shown is what is sent.
+func syncInput(value *string) string {
+	if draft, ok := inputDrafts[value]; ok {
+		*value = draft.Peek()
+	}
+	return *value
+}
+
+// cleanSecret normalizes a password/token that arrived by paste or
+// IME quick phrase: those routes commonly append a trailing space or
+// newline (the single-line editor turns a newline into a space, one
+// more mask dot that is not part of the secret) or carry zero-width
+// characters. Ends are trimmed and zero-width characters dropped;
+// interior characters, spaces included, are kept as typed.
+func cleanSecret(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\ufeff':
+			return -1
+		}
+		return r
+	}, s)
+	return strings.TrimSpace(s)
 }
 
 func fieldInput(value *string, placeholder string) *ui.TextInputElement {
@@ -232,13 +304,76 @@ func fieldInput(value *string, placeholder string) *ui.TextInputElement {
 }
 
 // accentButton is the prototype .btn (full-width accent pill).
+// No Width(Fill): Fill is the parent's full width, so a caller
+// adding horizontal margin (home empty state) pushed the button
+// past the screen edge. Column stretch already spans the width
+// left by the parent's padding and the button's own margin.
+// passwordField is a masked field with an eye toggle: tap to show
+// the text plain (checking a quick-phrase/paste entry landed right),
+// tap again to mask. shown is the caller's state, reset when the
+// form opens so a password never starts out visible.
+func (s *shell) passwordField(value *string, placeholder string, shown *bool) *ui.TextInputElement {
+	passwordInputs[value] = true
+	var in *ui.TextInputElement
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+		in = fieldInput(value, placeholder).Password(!*shown).Keyboard(ui.KeyboardASCII).
+			Autocorrect(false).Capitalize(ui.CapitalizeNone).Autofill(ui.AutofillPassword).ReturnKey(ui.ReturnGo)
+		in.Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+		label := "显示密码"
+		draw := iconEye
+		if *shown {
+			label = "隐藏密码"
+			draw = iconEyeOff
+		}
+		btn := ui.Box().Style(style.Width(47), style.Height(47), style.NoShrink(true),
+			style.Background(colFlat2), style.BorderWidth(1), style.BorderColor(colLine), style.Radius(14),
+			style.Align(style.Center), style.Justify(style.Center))
+		btn.Role(ui.RoleButton).Label(label).Checked(*shown).OnClick(s.formAction(func() {
+			syncInput(value)
+			*shown = !*shown
+		}))
+		btn.Children(func() {
+			iconBox(22, colMuted, draw)
+		})
+	})
+	return in
+}
+
 func accentButton(label string) ui.Element {
-	return ui.Text(label).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(style.RGB(255, 255, 255)), style.Background(colAccent), style.Radius(999), style.Padding(13, 16), style.Width(style.Fill), style.TextAlign(style.Center))
+	return ui.Text(label).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(style.RGB(255, 255, 255)), style.Background(colAccent), style.Radius(999), style.Padding(13, 16), style.TextAlign(style.Center))
 }
 
 // ghostButton is the prototype .btn.ghost (flat2 pill with border).
 func ghostButton(label string) ui.Element {
-	return ui.Text(label).Style(style.FontSize(15), style.TextColor(colText), style.Background(colFlat2), style.BorderWidth(1), style.BorderColor(colLine), style.Radius(999), style.Padding(13, 16), style.Width(style.Fill), style.TextAlign(style.Center))
+	return ui.Text(label).Style(style.FontSize(15), style.TextColor(colText), style.Background(colFlat2), style.BorderWidth(1), style.BorderColor(colLine), style.Radius(999), style.Padding(13, 16), style.TextAlign(style.Center))
+}
+
+// formPage is the full-screen form scaffold (add-server, file
+// server): back + title header pinned at the top, fields in a
+// scroll area below. It replaces the bottom sheet for text forms:
+// the sheet's mask swallowed taps meant for fields as the panel
+// animated with the keyboard, and its height cap + reactive
+// padding made the form bounce while the keyboard switched
+// layouts. Here the layout is fixed; only the bottom padding
+// follows the keyboard inset (reactive style, no rebuild), so the
+// scroll viewport ends above the keyboard and the header and
+// fields never move.
+func (s *shell) formPage(title string, onClose func(), body func()) {
+	c := ui.Current()
+	page := ui.Column().Key("form-page").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.TextColor(colText))
+	page.Style(style.Padding(func() style.Edges {
+		in := c.SafeArea().Get()
+		return style.Pad(in.Top, in.Right, in.Bottom, in.Left)
+	})).Draw(drawBackdrop)
+	page.Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(10), style.Padding(10, 16, 4, 16)).Children(func() {
+			backControl("返回").OnClick(s.formAction(onClose))
+			ui.Text(title).Style(style.FontSize(18), style.FontWeight(style.Bold), style.TextColor(colText), style.Grow(1), style.Basis(0), style.SingleLine(true), style.MaxLines(1))
+		})
+		ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(8)).Children(body)
+		})
+	})
 }
 
 func toggleLabel(open bool) string {
@@ -406,6 +541,21 @@ func pathCube(p *ui.Path, r ui.Rect, c1x, c1y, c2x, c2y, ex, ey float32) {
 	x2, y2 := pt(r, c2x, c2y)
 	x3, y3 := pt(r, ex, ey)
 	p.CubeTo(x1, y1, x2, y2, x3, y3)
+}
+
+func iconEye(p *ui.Path, r ui.Rect) {
+	p.MoveTo(pt(r, 2.5, 12))
+	pathQuad(p, r, 7, 5, 12, 5)
+	pathQuad(p, r, 17, 5, 21.5, 12)
+	pathQuad(p, r, 17, 19, 12, 19)
+	pathQuad(p, r, 7, 19, 2.5, 12)
+	cx, cy := pt(r, 12, 12)
+	p.Circle(cx, cy, 3*r.W/24)
+}
+
+func iconEyeOff(p *ui.Path, r ui.Rect) {
+	iconEye(p, r)
+	pathSegs(p, r, [4]float32{4, 4, 20, 20})
 }
 
 func iconHome(p *ui.Path, r ui.Rect) {

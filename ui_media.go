@@ -30,6 +30,7 @@ type mediaState struct {
 	useHTTPS  bool
 	user      string
 	pass      string
+	showPass  bool
 	remove    int64
 	loaded    bool
 
@@ -48,9 +49,16 @@ type mediaState struct {
 	session mediaserver.Session
 	browse  []*mediaPage
 
-	busy   bool
-	err    string
-	cancel context.CancelFunc
+	// busy is a user action in flight (login/save/remove/load page);
+	// loading is only the server-list read. They must stay separate:
+	// openMediaAdd reads the list while the form is already open, and
+	// sharing busy made the login button open as「正在登录…」disabled
+	// before the user touched anything (the read's completion only
+	// refreshes the page, never the form, so it never cleared).
+	busy    bool
+	loading bool
+	err     string
+	cancel  context.CancelFunc
 }
 
 type mediaPage struct {
@@ -78,14 +86,22 @@ func (s *shell) openMediaAdd() {
 }
 
 func (s *shell) loadMediaServers(m *mediaState) {
-	m.busy, m.err = true, ""
+	if m.loading {
+		return
+	}
+	m.loading = true
 	go logging.Guard("loadMediaServers", func() {
 		rows, err := s.svc.MediaServers()
 		s.update(func() {
 			if !s.activeMedia(m) {
 				return
 			}
-			m.busy, m.err = false, mediaErrorText(err)
+			m.loading = false
+			if m.form == nil {
+				// The form shows m.err as its login error; a list
+				// read failing behind an open form is not that.
+				m.err = mediaErrorText(err)
+			}
 			if err != nil {
 				return
 			}
@@ -175,7 +191,7 @@ func (s *shell) privateLibrary() {
 		s.mediaBrowseView(m, m.browse[len(m.browse)-1])
 		return
 	}
-	if !m.loaded && !m.busy {
+	if !m.loaded && !m.loading && !m.busy {
 		s.loadMediaServers(m)
 	}
 	if m.loaded {
@@ -254,7 +270,7 @@ func (s *shell) mediaServerRow(m *mediaState, row store.MediaServer) {
 			ui.Text("重新登录").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(6, 4)).
 				Role(ui.RoleButton).Disabled(m.busy).OnClick(s.action(func() {
 				s.media = m
-				m.form, m.kind, m.pass, m.err, m.remove = &row, row.Product, "", "", 0
+				m.form, m.kind, m.pass, m.showPass, m.err, m.remove = &row, row.Product, "", false, "", 0
 			}))
 			remove := "移除"
 			if m.remove == row.ID {
@@ -281,7 +297,7 @@ func (s *shell) mediaServerRow(m *mediaState, row store.MediaServer) {
 }
 
 func (s *shell) mediaAccountRows(m *mediaState) {
-	if m.busy {
+	if m.busy || m.loading {
 		ui.Text("正在处理…").Style(style.TextColor(colMuted))
 	}
 	if m.err != "" {
@@ -294,7 +310,7 @@ func (s *shell) mediaAccountRows(m *mediaState) {
 			ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
 				ui.Text("重新登录").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(6, 4)).
 					Role(ui.RoleButton).Disabled(m.busy).OnClick(s.action(func() {
-					m.form, m.kind, m.pass, m.err, m.remove = &row, row.Product, "", "", 0
+					m.form, m.kind, m.pass, m.showPass, m.err, m.remove = &row, row.Product, "", false, "", 0
 				}))
 				remove := "移除"
 				if m.remove == row.ID {
@@ -315,26 +331,27 @@ func (s *shell) mediaAccountRows(m *mediaState) {
 
 func (s *shell) mediaSheet(m *mediaState) {
 	if m.form != nil {
-		s.mediaLoginSheet(m)
-		return
+		return // the form is a full page in its own Dynamic (shell.view)
 	}
 	s.sheetShell("管理媒体库", s.mediaBack, func() {
 		noticeBanner(s.credentialNotice, 0, 0)
 		s.mediaAccountRows(m)
 		accentButton("＋ 添加账号").Disabled(m.busy).OnClick(s.action(func() {
-			m.form, m.kind, m.address, m.port, m.useHTTPS, m.user, m.pass, m.err = &store.MediaServer{}, "", "", "", true, "", "", ""
+			m.form, m.kind, m.address, m.port, m.useHTTPS, m.user, m.pass, m.showPass, m.err = &store.MediaServer{}, "", "", "", true, "", "", false, ""
 			m.remove = 0
 		}))
 	})
 }
 
-func (s *shell) mediaLoginSheet(m *mediaState) {
+// mediaFormPage is the add-server / re-login form as a full page
+// (formPage), not a sheet: see formPage for why.
+func (s *shell) mediaFormPage(m *mediaState) {
 	form := m.form
 	title := "添加服务器账号"
 	if form.ID != 0 {
 		title = "重新登录 " + mediaserver.Product(form.Product).DisplayName()
 	}
-	s.sheetShell(title, s.mediaBack, func() {
+	s.formPage(title, s.mediaBack, func() {
 		if m.form != form {
 			return
 		}
@@ -342,31 +359,31 @@ func (s *shell) mediaLoginSheet(m *mediaState) {
 		plex := m.kind == string(mediaserver.ProductPlex)
 		if form.ID == 0 {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				chip("Emby / Jellyfin", !plex).Role(ui.RoleButton).Label("Emby 或 Jellyfin").Checked(!plex).Disabled(m.busy).OnClick(s.action(func() {
+				chip("Emby / Jellyfin", !plex).Role(ui.RoleButton).Label("Emby 或 Jellyfin").Checked(!plex).OnClick(s.formAction(func() {
 					m.kind = ""
 				}))
-				chip("Plex", plex).Role(ui.RoleButton).Label("Plex").Checked(plex).Disabled(m.busy).OnClick(s.action(func() {
+				chip("Plex", plex).Role(ui.RoleButton).Label("Plex").Checked(plex).OnClick(s.formAction(func() {
 					m.kind = string(mediaserver.ProductPlex)
 				}))
 			})
 			fieldLabel("服务器地址")
-			fieldInput(&m.address, "example.com").Keyboard(ui.KeyboardURL).Label("服务器地址").Disabled(m.busy)
+			fieldInput(&m.address, "example.com").Keyboard(ui.KeyboardURL).Label("服务器地址")
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				chip("https", m.useHTTPS).Role(ui.RoleButton).Label("使用 https").Checked(m.useHTTPS).Disabled(m.busy).OnClick(s.action(func() {
+				chip("https", m.useHTTPS).Role(ui.RoleButton).Label("使用 https").Checked(m.useHTTPS).OnClick(s.formAction(func() {
 					m.useHTTPS = true
 				}))
-				chip("http", !m.useHTTPS).Role(ui.RoleButton).Label("使用 http").Checked(!m.useHTTPS).Disabled(m.busy).OnClick(s.action(func() {
+				chip("http", !m.useHTTPS).Role(ui.RoleButton).Label("使用 http").Checked(!m.useHTTPS).OnClick(s.formAction(func() {
 					m.useHTTPS = false
 				}))
 			})
 			if plex {
 				fieldLabel("端口（可选，Plex 默认 32400）")
-				fieldInput(&m.port, "32400").Keyboard(ui.KeyboardNumber).Label("端口").Disabled(m.busy)
+				fieldInput(&m.port, "32400").Keyboard(ui.KeyboardNumber).Label("端口")
 			} else {
 				fieldLabel("端口（可选，Emby 默认 8096，https 常用 443）")
-				fieldInput(&m.port, "8096").Keyboard(ui.KeyboardNumber).Label("端口").Disabled(m.busy)
+				fieldInput(&m.port, "8096").Keyboard(ui.KeyboardNumber).Label("端口")
 				fieldLabel("用户名")
-				fieldInput(&m.user, "服务器用户名").Label("用户名").Disabled(m.busy)
+				fieldInput(&m.user, "服务器用户名").Autofill(ui.AutofillUsername).Autocorrect(false).Capitalize(ui.CapitalizeNone).Label("用户名")
 			}
 		} else {
 			ui.Text(form.ServerName+" · "+form.Username).Style(style.FontSize(15), style.TextColor(colMuted))
@@ -381,13 +398,13 @@ func (s *shell) mediaLoginSheet(m *mediaState) {
 		if plex {
 			passHint = "粘贴 X-Plex-Token"
 		}
-		password := fieldInput(&m.pass, passHint).Password(true).Keyboard(ui.KeyboardASCII).ReturnKey(ui.ReturnGo)
-		password.Label("密码").Disabled(m.busy)
+		password := s.passwordField(&m.pass, passHint, &m.showPass)
+		password.Label("密码")
 		label := "登录"
 		if m.busy {
 			label = "正在登录…"
 		}
-		login := s.action(func() {
+		login := s.formAction(func() {
 			if !m.busy {
 				s.saveMediaAccount(m)
 			}
@@ -404,7 +421,7 @@ func (s *shell) runMedia(m *mediaState, fn func(context.Context) (func(), error)
 	ctx := m.begin()
 	go logging.Guard("runMedia", func() {
 		apply, err := fn(ctx)
-		s.update(func() {
+		s.updateAll(func() {
 			if !s.activeMedia(m) || ctx.Err() != nil {
 				return
 			}
@@ -420,7 +437,9 @@ func (s *shell) runMedia(m *mediaState, fn func(context.Context) (func(), error)
 }
 
 func (s *shell) saveMediaAccount(m *mediaState) {
-	row, address, user, password := *m.form, strings.TrimSpace(m.address), strings.TrimSpace(m.user), m.pass
+	syncInput(&m.address)
+	syncInput(&m.port)
+	row, address, user, password := *m.form, strings.TrimSpace(m.address), strings.TrimSpace(syncInput(&m.user)), cleanSecret(syncInput(&m.pass))
 	plex := m.kind == string(mediaserver.ProductPlex)
 	if plex && strings.TrimSpace(password) == "" {
 		m.err = "请填写 X-Plex-Token"

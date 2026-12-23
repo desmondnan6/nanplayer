@@ -41,7 +41,7 @@ func TestLoginNoticeWhenPlatformSecretsUnavailable(t *testing.T) {
 			s.media = &mediaState{form: &store.MediaServer{}}
 			s.settings.pan = a.Service.PanProviders()
 			for name, view := range map[string]func(){
-				"media login": func() { s.mediaLoginSheet(s.media) },
+				"media login": func() { s.mediaFormPage(s.media) },
 				"drive login": func() { s.panLoginSheet(func(string) error { return nil }) },
 			} {
 				tt := ui.NewTester(view, 390, 844)
@@ -87,23 +87,23 @@ func TestEmbyNavigationBackAndPasswordForm(t *testing.T) {
 	if m.form == nil || !tt.HasText("重新登录 Emby") || !tt.HasText("示例服务器 · demo") {
 		t.Fatal("missing saved account login form")
 	}
-	if err := tt.Click("✕"); err != nil {
+	if err := tt.Click("返回"); err != nil {
 		t.Fatal(err)
 	}
 	if m.form != nil || !tt.HasText("管理媒体库") {
-		t.Fatal("closing the login sheet did not return to saved accounts")
+		t.Fatal("closing the login form did not return to saved accounts")
 	}
 	if err := tt.Click("＋ 添加账号"); err != nil {
 		t.Fatal(err)
 	}
 	title, found := tt.Find("添加服务器账号")
 	login, loginFound := tt.Find("登录")
-	if !found || !loginFound || title.Y < 150 || login.Y < 580 || !tt.HasText("直播源") {
-		t.Fatalf("expected an add form over the bottom of settings, got title %v and button %v", title, login)
+	if !found || !loginFound || title.Y > 150 {
+		t.Fatalf("expected a full-page add form, got title %v and button %v", title, login)
 	}
 	tt.Key(0, ui.KeyBack)
 	if m.form != nil || !tt.HasText("管理媒体库") {
-		t.Fatal("Android back did not return to the account sheet")
+		t.Fatal("Android back did not return to the account list")
 	}
 	if err := tt.Click("✕"); err != nil || s.media != nil || s.tab != tabSettings {
 		t.Fatalf("account sheet did not return to settings: %v", err)
@@ -200,8 +200,8 @@ func TestLibraryWithoutServersShowsSetupPrompt(t *testing.T) {
 	if err := tt.Click("添加来源"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("添加服务器"); err != nil || s.media == nil || !tt.HasText("管理媒体库") {
-		t.Fatalf("add server did not open the account sheet: %v", err)
+	if err := tt.Click("添加服务器"); err != nil || s.media == nil || !tt.HasText("添加服务器账号") {
+		t.Fatalf("add server did not open the add form: %v", err)
 	}
 }
 

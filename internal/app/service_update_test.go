@@ -292,6 +292,7 @@ func TestManifestSelection(t *testing.T) {
 		{"empty", "android", stable, "", "[]", "", ""},
 		{"draft", "android", stable, "", `[{"draft":true,"tag_name":"v99.1.0"}]`, "", ""},
 		{"all offline", "android", "", "", "", "", ""},
+		{"jsdelivr fallback", "android", "bad", "bad", "", githubDownload + v + "/nanplayer-v" + v + ".apk", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			urls := []string{primaryOrigin + manifestPath, backupOrigin + manifestPath, updateLatestURL}
@@ -299,6 +300,15 @@ func TestManifestSelection(t *testing.T) {
 			if tc.primary == stable {
 				urls = append(urls[:1], urls[2])
 				bodies = append(bodies[:1], tc.github)
+			}
+			if tc.github == "" && tc.name != "offline" {
+				// GitHub API unreachable: jsDelivr tag list is the fallback.
+				urls = append(urls, jsdelivrVersionsURL)
+				body := ""
+				if tc.name == "jsdelivr fallback" {
+					body = `{"versions":[{"version":"` + v + `"}]}`
+				}
+				bodies = append(bodies, body)
 			}
 			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if len(urls) == 0 || r.URL.String() != urls[0] || r.Method != "GET" {

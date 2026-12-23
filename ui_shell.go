@@ -29,11 +29,21 @@ const (
 const tabPageBottomPadding = 96
 
 type shell struct {
-	win                                   *mygo.Window
-	svc                                   *app.Service
-	playback                              *playback.Service
-	tab                                   int
-	changed                               *ui.Signal[struct{}]
+	win      *mygo.Window
+	svc      *app.Service
+	playback *playback.Service
+	tab      int
+	changed  *ui.Signal[struct{}]
+	// formChanged drives the full-screen form page (add-server /
+	// file-server) in its own Dynamic, apart from the page Dynamic.
+	// A page rebuild recreates the form's native inputs and drops
+	// focus, dismissing the keyboard mid-typing (proven by
+	// TestFormTypingSurvivesPageRefresh); background refreshes —
+	// hero rotation, counts, update check — must never rebuild the
+	// form. Only form-internal actions and open/close transitions
+	// notify formChanged.
+	formChanged                           *ui.Signal[struct{}]
+	formWasOpen                           bool
 	homeScroll, settingsScroll, panScroll *ui.ScrollState
 
 	home          homeState
@@ -79,9 +89,46 @@ func newShell(a *app.App) *shell {
 // The model is shared with service callbacks. Notify the mounted page after
 // a UI action or a posted result. Inputs, posters and playback progress have
 // their own bindings so they don't remount the page on each change.
+func (s *shell) formOpen() bool {
+	return (s.media != nil && s.media.form != nil) ||
+		(s.files != nil && s.files.form != nil)
+}
+
 func (s *shell) refresh() {
 	if s.changed != nil {
 		s.changed.Notify()
+	}
+	// Open/close transitions cross between the page and the form
+	// page; steady-state page refreshes leave the form untouched.
+	if open := s.formOpen(); open != s.formWasOpen {
+		s.formWasOpen = open
+		s.refreshForm()
+	}
+}
+
+func (s *shell) refreshForm() {
+	if s.formChanged != nil {
+		s.formChanged.Notify()
+	}
+}
+
+// refreshAll rebuilds page and form: for async completions that
+// change form state while it stays open (login/save result, error).
+func (s *shell) refreshAll() {
+	s.refresh()
+	s.refreshForm()
+}
+
+// formAction is action() for controls inside the form page: it
+// rebuilds only the form, so the page behind stays put.
+func (s *shell) formAction(fn func()) func() {
+	return func() {
+		fn()
+		if s.formOpen() != s.formWasOpen {
+			s.refreshAll()
+			return
+		}
+		s.refreshForm()
 	}
 }
 
@@ -100,6 +147,38 @@ func (s *shell) update(fn func()) {
 	s.win.Update(s.action(fn))
 }
 
+// updateIf runs fn on the UI thread and rebuilds only when fn
+// reports a visible change. Periodic work (hero rotation) used
+// update() unconditionally, rebuilding the whole page every tick
+// even when it changed nothing — dropping input focus and
+// dismissing the keyboard wherever the user was typing.
+func (s *shell) updateIf(fn func() bool) {
+	run := func() {
+		if fn() {
+			s.refresh()
+		}
+	}
+	if s.win == nil {
+		run()
+		return
+	}
+	s.win.Update(run)
+}
+
+// updateAll is update() plus a form rebuild, for async form
+// completions (see refreshAll).
+func (s *shell) updateAll(fn func()) {
+	run := func() {
+		fn()
+		s.refreshAll()
+	}
+	if s.win == nil {
+		run()
+		return
+	}
+	s.win.Update(run)
+}
+
 func keepScroll(state **ui.ScrollState) *ui.ScrollState {
 	if *state == nil {
 		*state = ui.NewScrollState()
@@ -116,6 +195,7 @@ func (s *shell) view() {
 	theme := appTheme()
 	ui.Effect(func() { c.SetTheme(theme.WithPreferences(c.Preferences())) })
 	s.changed = ui.NewSignal(struct{}{})
+	s.formChanged = ui.NewSignal(struct{}{})
 	// Grids and episode rows measure the usable width when built. A keyboard
 	// changes the bottom inset only, so it needn't rebuild those rows.
 	// Bottom excluded: the keyboard changes it alone and must not
@@ -141,6 +221,18 @@ func (s *shell) view() {
 				ui.Shortcut(0, ui.KeyEscape, s.action(s.goBack))
 			}
 			s.page()
+		})
+		// The form page sits above the tabs in its own Dynamic so
+		// page refreshes cannot rebuild its inputs (see
+		// formChanged). It is a full page, not a sheet: no mask to
+		// misclick, no panel height animating with the keyboard.
+		ui.Dynamic(func() {
+			s.formChanged.Get()
+			if s.media != nil && s.media.form != nil {
+				s.mediaFormPage(s.media)
+			} else if s.files != nil && s.files.form != nil {
+				s.fileFormPage()
+			}
 		})
 	})
 }

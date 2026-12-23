@@ -73,13 +73,22 @@ func (s *shell) loadHome() {
 		ticker := time.NewTicker(6 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
-			s.update(func() {
-				if s.tab != tabHome || s.player != nil || s.detail != nil || s.favorites != nil || s.homeSearchActive() {
-					return
+			// updateIf, not update: a tick that rotates nothing
+			// must not rebuild the page — the rebuild dropped
+			// input focus and dismissed the keyboard every
+			// 6 seconds wherever the user was typing (add-server
+			// form, search). Any overlay or form also pauses it.
+			s.updateIf(func() bool {
+				if s.tab != tabHome || s.player != nil || s.detail != nil || s.favorites != nil ||
+					s.media != nil || s.files != nil || s.scan != nil || s.homeSearchActive() {
+					return false
 				}
-				if items := homeHeroItems(s.home.mediaLibs); len(items) > 1 {
-					s.home.heroIndex = (s.home.heroIndex + 1) % len(items)
+				items := homeHeroItems(s.home.mediaLibs)
+				if len(items) <= 1 {
+					return false
 				}
+				s.home.heroIndex = (s.home.heroIndex + 1) % len(items)
+				return true
 			})
 		}
 	})

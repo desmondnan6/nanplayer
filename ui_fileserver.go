@@ -30,17 +30,18 @@ type fileState struct {
 	err     string
 	cancel  context.CancelFunc
 
-	sheet  bool
-	form   *store.FileServer
-	kind   string
-	name   string
-	addr   string
-	port   string
-	share  string
-	user   string
-	pass   string
-	https  bool
-	remove int64
+	sheet    bool
+	form     *store.FileServer
+	kind     string
+	name     string
+	addr     string
+	port     string
+	share    string
+	user     string
+	pass     string
+	showPass bool
+	https    bool
+	remove   int64
 
 	browsing bool
 	server   store.FileServer
@@ -101,7 +102,7 @@ func (s *shell) runFile(fn func(context.Context) (func(), error)) {
 	ctx := f.begin()
 	go logging.Guard("runFile", func() {
 		apply, err := fn(ctx)
-		s.update(func() {
+		s.updateAll(func() {
 			if ctx.Err() != nil {
 				return
 			}
@@ -215,8 +216,7 @@ func (s *shell) fileServersSection() {
 func (s *shell) fileSheet() {
 	f := s.files
 	if f.form != nil {
-		s.fileFormSheet()
-		return
+		return // the form is a full page in its own Dynamic (shell.view)
 	}
 	s.sheetShell("管理文件服务器", s.fileBack, func() {
 		noticeBanner(s.credentialNotice, 0, 0)
@@ -242,7 +242,7 @@ func (s *shell) openFileForm(row store.FileServer) {
 	f := s.ensureFiles()
 	f.sheet = true
 	f.form = &row
-	f.pass, f.err, f.remove = "", "", 0
+	f.pass, f.showPass, f.err, f.remove = "", false, "", 0
 	f.kind = row.Kind
 	if f.kind == "" {
 		f.kind = string(fileserver.KindWebDAV)
@@ -273,76 +273,77 @@ func (s *shell) openFileForm(row store.FileServer) {
 	}
 }
 
-func (s *shell) fileFormSheet() {
+// fileFormPage is the file-server form as a full page (formPage).
+func (s *shell) fileFormPage() {
 	f := s.files
 	form := f.form
 	title := "添加文件服务器"
 	if form.ID != 0 {
 		title = "编辑 " + fileserver.Kind(form.Kind).DisplayName() + " 服务器"
 	}
-	s.sheetShell(title, s.fileBack, func() {
+	s.formPage(title, s.fileBack, func() {
 		if f.form != form {
 			return
 		}
 		noticeBanner(s.credentialNotice, 0, 0)
 		if form.ID == 0 {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				chip("WebDAV", f.kind == string(fileserver.KindWebDAV)).Role(ui.RoleButton).Label("WebDAV").Checked(f.kind == string(fileserver.KindWebDAV)).Disabled(f.busy).OnClick(s.action(func() {
+				chip("WebDAV", f.kind == string(fileserver.KindWebDAV)).Role(ui.RoleButton).Label("WebDAV").Checked(f.kind == string(fileserver.KindWebDAV)).OnClick(s.formAction(func() {
 					f.kind = string(fileserver.KindWebDAV)
 				}))
-				chip("SMB", f.kind == string(fileserver.KindSMB)).Role(ui.RoleButton).Label("SMB").Checked(f.kind == string(fileserver.KindSMB)).Disabled(f.busy).OnClick(s.action(func() {
+				chip("SMB", f.kind == string(fileserver.KindSMB)).Role(ui.RoleButton).Label("SMB").Checked(f.kind == string(fileserver.KindSMB)).OnClick(s.formAction(func() {
 					f.kind = string(fileserver.KindSMB)
 				}))
-				chip("FTP", f.kind == string(fileserver.KindFTP)).Role(ui.RoleButton).Label("FTP").Checked(f.kind == string(fileserver.KindFTP)).Disabled(f.busy).OnClick(s.action(func() {
+				chip("FTP", f.kind == string(fileserver.KindFTP)).Role(ui.RoleButton).Label("FTP").Checked(f.kind == string(fileserver.KindFTP)).OnClick(s.formAction(func() {
 					f.kind = string(fileserver.KindFTP)
 				}))
 			})
 		}
 		fieldLabel("名称（可选）")
-		fieldInput(&f.name, "给这个服务器起个名").Label("名称").Disabled(f.busy)
+		fieldInput(&f.name, "给这个服务器起个名").Label("名称")
 		if fileserver.Kind(f.kind) == fileserver.KindSMB {
 			fieldLabel("主机地址")
-			fieldInput(&f.addr, "example.com").Keyboard(ui.KeyboardURL).Label("主机地址").Disabled(f.busy)
+			fieldInput(&f.addr, "example.com").Keyboard(ui.KeyboardURL).Label("主机地址")
 			fieldLabel("共享名")
-			fieldInput(&f.share, "共享文件夹名").Label("共享名").Disabled(f.busy)
+			fieldInput(&f.share, "共享文件夹名").Label("共享名")
 			fieldLabel("端口（可选，默认 445）")
-			fieldInput(&f.port, "445").Keyboard(ui.KeyboardNumber).Label("端口").Disabled(f.busy)
+			fieldInput(&f.port, "445").Keyboard(ui.KeyboardNumber).Label("端口")
 		} else if fileserver.Kind(f.kind) == fileserver.KindFTP {
 			fieldLabel("主机地址")
-			fieldInput(&f.addr, "example.com").Keyboard(ui.KeyboardURL).Label("主机地址").Disabled(f.busy)
+			fieldInput(&f.addr, "example.com").Keyboard(ui.KeyboardURL).Label("主机地址")
 			fieldLabel("起始目录（可选）")
-			fieldInput(&f.share, "留空为登录目录").Label("起始目录").Disabled(f.busy)
+			fieldInput(&f.share, "留空为登录目录").Label("起始目录")
 			fieldLabel("端口（可选，默认 21）")
-			fieldInput(&f.port, "21").Keyboard(ui.KeyboardNumber).Label("端口").Disabled(f.busy)
+			fieldInput(&f.port, "21").Keyboard(ui.KeyboardNumber).Label("端口")
 			ui.Text("FTP 是明文协议，账号密码不加密传输（不支持 FTPS）；用户名留空为匿名登录。").Style(style.FontSize(12), style.TextColor(colMuted))
 		} else {
 			fieldLabel("服务器地址")
-			fieldInput(&f.addr, "example.com/dav").Keyboard(ui.KeyboardURL).Label("服务器地址").Disabled(f.busy)
+			fieldInput(&f.addr, "example.com/dav").Keyboard(ui.KeyboardURL).Label("服务器地址")
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				chip("https", f.https).Role(ui.RoleButton).Label("使用 https").Checked(f.https).Disabled(f.busy).OnClick(s.action(func() {
+				chip("https", f.https).Role(ui.RoleButton).Label("使用 https").Checked(f.https).OnClick(s.formAction(func() {
 					f.https = true
 				}))
-				chip("http", !f.https).Role(ui.RoleButton).Label("使用 http").Checked(!f.https).Disabled(f.busy).OnClick(s.action(func() {
+				chip("http", !f.https).Role(ui.RoleButton).Label("使用 http").Checked(!f.https).OnClick(s.formAction(func() {
 					f.https = false
 				}))
 			})
 			fieldLabel("端口（可选，https 常用 443）")
-			fieldInput(&f.port, "443").Keyboard(ui.KeyboardNumber).Label("端口").Disabled(f.busy)
+			fieldInput(&f.port, "443").Keyboard(ui.KeyboardNumber).Label("端口")
 		}
 		fieldLabel("用户名")
-		fieldInput(&f.user, "服务器用户名").Label("用户名").Disabled(f.busy)
+		fieldInput(&f.user, "服务器用户名").Label("用户名")
 		passLabel := "密码"
 		if form.ID != 0 {
 			passLabel = "密码（留空不改）"
 		}
 		fieldLabel(passLabel)
-		password := fieldInput(&f.pass, "服务器密码").Password(true).Keyboard(ui.KeyboardASCII).ReturnKey(ui.ReturnGo)
-		password.Label("密码").Disabled(f.busy)
+		password := s.passwordField(&f.pass, "服务器密码", &f.showPass)
+		password.Label("密码")
 		label := "保存并测试连接"
 		if f.busy {
 			label = "正在连接…"
 		}
-		save := s.action(func() {
+		save := s.formAction(func() {
 			if !f.busy {
 				s.saveFileServer()
 			}
@@ -359,9 +360,12 @@ func (s *shell) saveFileServer() {
 	f := s.files
 	row := *f.form
 	row.Kind = f.kind
-	row.Name = strings.TrimSpace(f.name)
-	row.Username = strings.TrimSpace(f.user)
-	password := f.pass
+	syncInput(&f.addr)
+	syncInput(&f.share)
+	syncInput(&f.port)
+	row.Name = strings.TrimSpace(syncInput(&f.name))
+	row.Username = strings.TrimSpace(syncInput(&f.user))
+	password := cleanSecret(syncInput(&f.pass))
 	if fileserver.Kind(f.kind) == fileserver.KindSMB || fileserver.Kind(f.kind) == fileserver.KindFTP {
 		row.Address = strings.TrimSpace(f.addr)
 		row.Share = strings.TrimSpace(f.share)

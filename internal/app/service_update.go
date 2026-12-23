@@ -17,7 +17,7 @@ import (
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.2.4"
+const Version = "0.2.8"
 
 // The releases list includes published prereleases used to distribute betas.
 const updateLatestURL = "https://api.github.com/repos/xu619231923-hash/nanplayer/releases?per_page=20"
@@ -129,7 +129,51 @@ func checkUpdate(ctx context.Context, platform string, transport http.RoundTripp
 			}
 		}
 	}
-	return checkGitHub(ctx, updateLatestURL, platform, stable, transport)
+	info, err := checkGitHub(ctx, updateLatestURL, platform, stable, transport)
+	if err == nil {
+		return info, nil
+	}
+	// api.github.com is often unreachable from mainland networks
+	// while jsDelivr's GitHub mirror answers; fall back to its tag
+	// list so the check still reports the latest version (the
+	// installer link is the standard Release asset URL).
+	if fallback, ferr := checkJsdelivr(ctx, platform, transport); ferr == nil {
+		return fallback, nil
+	}
+	return info, err
+}
+
+const jsdelivrVersionsURL = "https://data.jsdelivr.com/v1/packages/gh/xu619231923-hash/nanplayer"
+
+func checkJsdelivr(ctx context.Context, platform string, transport http.RoundTripper) (UpdateInfo, error) {
+	var payload struct {
+		Versions []struct {
+			Version string `json:"version"`
+		} `json:"versions"`
+	}
+	if err := fetchUpdateJSON(ctx, transport, jsdelivrVersionsURL, "application/json", 8*time.Second, 256<<10, &payload); err != nil {
+		return UpdateInfo{}, err
+	}
+	latest := ""
+	for _, v := range payload.Versions {
+		if numericReleaseVersion(v.Version) && compareVersions(v.Version, latest) > 0 {
+			latest = v.Version
+		}
+	}
+	if latest == "" {
+		return UpdateInfo{}, fmt.Errorf("update check: no versions")
+	}
+	asset := "nanplayer-v" + latest + ".apk"
+	if platform == "ios" {
+		asset = "nanplayer-v" + latest + ".ipa"
+	}
+	return UpdateInfo{
+		HasUpdate:     compareVersions(latest, Version) > 0,
+		HasPackage:    true,
+		LatestVersion: latest,
+		DownloadURL:   githubDownload + latest + "/" + asset,
+		ReleaseURL:    githubReleases + "/tag/v" + latest,
+	}, nil
 }
 
 // GitHub remains authoritative for withdrawals and platform-specific betas.
