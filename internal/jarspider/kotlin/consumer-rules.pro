@@ -1,0 +1,31 @@
+# Dynamically loaded DEX has no static references visible to R8.
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+-keep public class com.github.catvod.crawler.Spider { public *; protected *; }
+-keep public class com.github.catvod.crawler.SpiderNull { public *; protected *; }
+-keep public class com.github.catvod.crawler.SpiderDebug { public *; }
+-keep public class com.github.catvod.net.OkHttp { public *; }
+-keep public class okhttp3.* { public *; protected *; }
+-keep public class okio.* { public *; protected *; }
+-keep public class org.jsoup.* { public *; protected *; }
+-keep public class org.jsoup.helper.* { public *; protected *; }
+-keep public class org.jsoup.nodes.* { public *; protected *; }
+-keep public class org.jsoup.select.* { public *; protected *; }
+-keep public class org.jsoup.parser.* { public *; protected *; }
+-keep public class org.jsoup.safety.* { public *; protected *; }
+-keep public class com.google.gson.* { public *; protected *; }
+-keep public class com.google.gson.annotations.* { public *; }
+-keep public class com.google.gson.reflect.* { public *; protected *; }
+-keep public class com.google.gson.stream.* { public *; protected *; }
+-keep public class kotlin.Unit { public *; }
+-keep public class kotlin.Pair { public *; }
+-keep public class kotlin.TuplesKt { public *; }
+-keep public class kotlin.jvm.internal.Intrinsics { public *; }
+-keep public class kotlin.jvm.internal.Lambda { public *; protected *; }
+-keep public class kotlin.jvm.functions.* { public *; }
+-keep public class kotlin.collections.* { public *; protected *; }
+-keep public class kotlin.text.* { public *; protected *; }
+-keep public class kotlin.io.* { public *; protected *; }
+-keep public class kotlin.coroutines.* { public *; protected *; }
+-keep public class kotlin.coroutines.intrinsics.* { public *; protected *; }
+-keep public class kotlin.coroutines.jvm.internal.* { public *; protected *; }
+-keep public class kotlinx.coroutines.* { public *; protected *; }

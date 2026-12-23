@@ -1,0 +1,130 @@
+--- a/network_range.go
++++ b/network_range.go
+@@ -41,5 +40,0 @@
+-	if !network.ranges.TryLock() {
+-		return false
+-	}
+-	defer network.ranges.Unlock()
+-
+@@ -48 +43,5 @@
+-	if _, err := io.CopyN(w, resp.Body, rangeChunk); err != nil {
++	// Start the window earlier on a slow first read. Fast streams retain the
++	// normal request count. The sample goes straight to the player.
++	const sample = 256 << 10
++	started := time.Now()
++	if _, err := io.CopyN(w, resp.Body, sample); err != nil {
+@@ -50,0 +50,19 @@
++	size := int64(rangeChunk)
++	if time.Since(started) >= time.Second {
++		size = sample
++	} else if _, err := io.CopyN(w, resp.Body, size-sample); err != nil {
++		return true
++	}
++	// Keep forwarding while a previous seek is cancelling. Retry ownership
++	// at each boundary instead of leaving this reader on one connection.
++	start += size
++	for start <= end && !network.ranges.TryLock() {
++		if _, err := io.CopyN(w, resp.Body, size); err != nil {
++			return true
++		}
++		start += size
++	}
++	if start > end {
++		return true
++	}
++	defer network.ranges.Unlock()
+@@ -62 +80 @@
+-	offset := start + rangeChunk
++	offset := start
+@@ -65 +83 @@
+-		slot.data = slot.data[:min(int64(rangeChunk), end-offset+1)]
++		slot.data = slot.data[:min(size, end-offset+1)]
+@@ -84 +102 @@
+-		window[i].data = make([]byte, min(int64(rangeChunk), end-offset+1))
++		window[i].data = make([]byte, min(size, end-offset+1))
+@@ -100 +118 @@
+-					if pos == 0 && slot.start == start+rangeChunk {
++					if pos == 0 && slot.start == start {
+@@ -108 +126 @@
+-				if pos == 0 && slot.start == start+rangeChunk {
++				if pos == 0 && slot.start == start {
+--- a/network_range_test.go
++++ b/network_range_test.go
+@@ -289,0 +290,77 @@
++
++type seekWindowWriter struct {
++	*httptest.ResponseRecorder
++	release func()
++}
++
++func (w *seekWindowWriter) Write(p []byte) (int, error) {
++	if w.release != nil && w.Body.Len() >= rangeChunk {
++		w.release()
++		w.release = nil
++	}
++	return w.ResponseRecorder.Write(p)
++}
++
++func TestNetworkRangeRejoinsAfterSeek(t *testing.T) {
++	data := rangePayload(5*rangeChunk + 197)
++	var parts atomic.Int32
++	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("ETag", `"same"`)
++		if r.Header.Get("If-Range") != "" {
++			parts.Add(1)
++		}
++		http.ServeContent(w, r, "clip.mkv", time.Time{}, bytes.NewReader(data))
++	}))
++	t.Cleanup(srv.Close)
++	b := newTestTLSBridge(t, srv)
++	root, n := registerAccelerated(t, b, srv.URL)
++	// The previous seek owns the window until this reader has begun its second chunk.
++	n.ranges.Lock()
++	w := &seekWindowWriter{httptest.NewRecorder(), n.ranges.Unlock}
++	r := httptest.NewRequest(http.MethodGet, root, nil)
++	r.Header.Set("Range", "bytes=83-")
++	b.ServeHTTP(w, r)
++	if w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), data[83:]) {
++		t.Fatal("seek response lost or duplicated bytes")
++	}
++	if parts.Load() == 0 {
++		t.Fatal("new stream stayed on one connection after the old window was released")
++	}
++}
++
++func TestNetworkRangeSlowStart(t *testing.T) {
++	const part = 256 << 10
++	data := rangePayload(3*rangeChunk + 197)
++	var found atomic.Bool
++	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("ETag", `"slow"`)
++		if r.Header.Get("If-Range") == "" {
++			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
++			w.Header().Set("Accept-Ranges", "bytes")
++			_, _ = w.Write(data[:4096])
++			w.(http.Flusher).Flush()
++			select {
++			case <-r.Context().Done():
++				return
++			case <-time.After(1100 * time.Millisecond):
++			}
++			_, _ = w.Write(data[4096:])
++			return
++		}
++		if r.Header.Get("Range") == fmt.Sprintf("bytes=%d-%d", part, 2*part-1) {
++			found.Store(true)
++		}
++		http.ServeContent(w, r, "clip.mkv", time.Time{}, bytes.NewReader(data))
++	}))
++	t.Cleanup(srv.Close)
++	b := newTestTLSBridge(t, srv)
++	root, _ := registerAccelerated(t, b, srv.URL)
++	w := httptest.NewRecorder()
++	b.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, root, nil))
++	if !bytes.Equal(w.Body.Bytes(), data) {
++		t.Fatal("slow stream lost or duplicated bytes")
++	}
++	if !found.Load() {
++		t.Fatal("slow stream did not start parallel reads at 256 KiB")
++	}
++}

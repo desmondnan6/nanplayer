@@ -1,0 +1,194 @@
+package main
+
+import (
+	"runtime"
+	"slices"
+	"sync"
+	"time"
+
+	mpv "github.com/arixbit/mygo-player"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/videoplayer"
+	"github.com/egoist/mygo/ui"
+)
+
+// Both engines consume the same loopback URL. The page owns the playback
+// intent, resume point and screen wake assertion across startup failures.
+type videoEngine interface {
+	picturePlayback
+	Play()
+	SetVolume(float64)
+	Destroy()
+	OnState(func(videoplayer.State))
+	view() ui.Element
+	resumeFrame(width, height int) []byte
+}
+
+type systemVideo struct{ *videoplayer.Player }
+
+func openSystemVideo(win *mygo.Window, url string, autoplay bool) (*systemVideo, error) {
+	player, err := videoplayer.New(win, url, videoplayer.Options{AutoPlay: autoplay})
+	if err != nil {
+		return nil, err
+	}
+	return &systemVideo{player}, nil
+}
+
+func (v *systemVideo) view() ui.Element            { return ui.WebView(v.Player) }
+func (v *systemVideo) resumeFrame(w, h int) []byte { return captureResumeFrame(w, h) }
+
+type mpvVideo struct {
+	*mpv.Player
+	onState func(videoplayer.State) // UI thread only
+	cached  *ui.Signal[[]mpv.CacheRange]
+	buffer  rebufferPolicy
+	pipMu   sync.Mutex // serialize overlapping PiP enter/leave transitions
+}
+
+func openVideo(win *mygo.Window, url string, autoplay, live bool, mode decodeMode) (videoEngine, error) {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		opts := mpvOpenOptions(autoplay, live, mygo.Network.Status())
+		if video, err := openMPV(win, url, opts, live, mode); err == nil {
+			return video, nil
+		}
+	}
+	return openSystemVideo(win, url, autoplay)
+}
+
+// The session proxy handles credentials and forwards each request as-is.
+// Only mygo-player schedules parallel ranges and HLS segment read-ahead.
+func mpvOpenOptions(autoplay, live bool, network mygo.NetworkStatus) mpv.OpenOptions {
+	return mpv.OpenOptions{
+		Paused:              !autoplay,
+		NetworkAcceleration: !live && network.Online && !network.Metered,
+	}
+}
+
+func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode decodeMode) (*mpvVideo, error) {
+	v := &mpvVideo{}
+	if !live {
+		v.cached = ui.NewSignalFunc([]mpv.CacheRange(nil), slices.Equal[[]mpv.CacheRange])
+	}
+	preventSleep := false
+	// iOS reports a suspend even while PiP is visible. The shell handles
+	// lock and background pauses there, independently of the GLES guard.
+	pauseOnLock := runtime.GOOS != "ios"
+	extra := mpvExtraOptions(live, opts.NetworkAcceleration)
+	if runtime.GOOS == "ios" {
+		extra["screenshot-sw"] = "yes"
+	}
+	player, err := mpv.New(mpv.Options{
+		// Explicit decode mode: auto keeps mygo-player's platform
+		// default (Android mediacodec / iOS videotoolbox-copy, both
+		// hardware), hardware pins the zero-copy decoder, software
+		// is hwdec=no. See ui_player_decode.go.
+		HWDec:             mode.currentHWDecMode(),
+		PreventSleep:      &preventSleep,
+		PauseOnLockScreen: &pauseOnLock,
+		ExtraOptions:      extra,
+		OnStateChange: func() {
+			// Close waits for the mpv event loop. Never make that loop wait
+			// for the UI thread, even when Open reports a change inline.
+			win.Update(func() {
+				if v.onState != nil {
+					snap := v.Snapshot()
+					if v.cached != nil {
+						v.cached.Set(snap.CachedRanges)
+						v.buffer.update(v.Player, snap, time.Now())
+					}
+					v.onState(mpvState(snap))
+				}
+			})
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	v.Player = player
+	if err := player.Open(url, opts); err != nil {
+		_ = player.Close()
+		return nil, err
+	}
+	return v, nil
+}
+
+func mpvState(s mpv.Snapshot) videoplayer.State {
+	st := videoplayer.State{
+		Position: s.Position, Duration: s.Duration,
+		Width: s.VideoWidth, Height: s.VideoHeight,
+	}
+	switch s.State {
+	case mpv.StatePlaying, mpv.StatePaused, mpv.StateBuffering, mpv.StateEnded:
+		st.Ready = true
+		st.Playing = s.State == mpv.StatePlaying
+		st.Ended = s.State == mpv.StateEnded
+	case mpv.StateError:
+		// A demuxer error may contain a source URL. Keep it out of the UI.
+		st.Error = "播放失败，检查网络后重试"
+	}
+	return st
+}
+
+func (v *mpvVideo) view() ui.Element {
+	video := mpv.View(v.Player)
+	if runtime.GOOS == "android" {
+		watchAndroidSurface(video, v.Player)
+	}
+	return video
+}
+
+// A paused SurfaceView can still hold the old buffer after rotation.
+// Once Android has applied the new layout, 0x0 asks libmpv to read the
+// native window size and redraw the same frame without seeking.
+func watchAndroidSurface(video ui.Element, player interface {
+	Snapshot() mpv.Snapshot
+	SetPropertyString(string, string) error
+}) {
+	c := ui.Current()
+	ui.Watch(video.Size().Get, func(size, _ ui.Size) {
+		if size.Width <= 0 || size.Height <= 0 || !player.Snapshot().Paused {
+			return
+		}
+		ui.OnCleanup(c.After(50*time.Millisecond, func() {
+			if player.Snapshot().Paused && !c.WindowHidden().Peek() {
+				_ = player.SetPropertyString("android-surface-size", "0x0")
+			}
+		}))
+	})
+}
+
+// isMPVVideo mirrors isSystemVideo's marker pattern so the
+// soft-decode retry only fires for a failed mpv engine.
+func (v *mpvVideo) isMPVVideo() bool { return true }
+
+func isMPVVideo(player videoEngine) bool {
+	if _, ok := player.(*mpvVideo); ok {
+		return true
+	}
+	type mpvMarker interface{ isMPVVideo() bool }
+	m, ok := player.(mpvMarker)
+	return ok && m.isMPVVideo()
+}
+
+func (v *mpvVideo) OnState(fn func(videoplayer.State)) { v.onState = fn }
+func (v *mpvVideo) Play()                              { _ = v.Player.Play() }
+func (v *mpvVideo) Pause()                             { _ = v.Player.Pause() }
+func (v *mpvVideo) Seek(pos time.Duration) {
+	v.buffer.reset(v.Player)
+	_ = v.Player.Seek(pos)
+}
+func (v *mpvVideo) SetVolume(level float64) { _ = v.Player.SetVolume(level * 100) }
+
+func (v *mpvVideo) SetRate(rate float64) {
+	// The native rate control also resumes after a hold-to-rewind pause.
+	if err := v.SetSpeed(rate); err == nil {
+		if s := v.Snapshot(); s.Paused && !s.EOF {
+			v.Play()
+		}
+	}
+}
+
+func (v *mpvVideo) Destroy() {
+	v.onState = nil
+	_ = v.Close()
+}

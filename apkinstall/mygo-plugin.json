@@ -1,0 +1,13 @@
+{
+  "mobile": {
+    "id": "apkinstall",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "ApkInstallPlugin",
+      "permissions": ["REQUEST_INSTALL_PACKAGES"],
+      "application": [
+        "        <receiver android:name=\"dev.mygo.ApkInstallReceiver\" android:exported=\"false\" />"
+      ]
+    }
+  }
+}

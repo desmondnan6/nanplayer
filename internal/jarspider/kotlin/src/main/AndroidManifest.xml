@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- API 29+ binds a named instance. Earlier releases need distinct components. -->
+        <service android:name=".SpiderService" android:process=":spider"
+            android:exported="false" android:isolatedProcess="true" />
+        <service android:name=".SpiderService2" android:process=":spider2"
+            android:exported="false" android:isolatedProcess="true" />
+        <service android:name=".SpiderService3" android:process=":spider3"
+            android:exported="false" android:isolatedProcess="true" />
+        <service android:name=".SpiderService4" android:process=":spider4"
+            android:exported="false" android:isolatedProcess="true" />
+    </application>
+</manifest>

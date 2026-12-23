@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Build (desktop GOOS compile check)
+        run: go build ./...
+      - name: Test
+        run: go test ./...
+
+  # 注意：MyGo 移动端 App 不能用裸 `GOOS=android/ios go build` 交叉编译
+  # （移动端需要 cgo 链接与宿主工程，2026-12-04 本机实测失败）。
+  # 真出包（APK/IPA）等阶段 0 设备链路验证通过后再启用：
+  # - Android: Linux runner + Android SDK/NDK/JDK 17，mygo build -platform android
+  # - iOS: macOS runner + Xcode，mygo build -platform ios

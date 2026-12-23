@@ -1,0 +1,28 @@
+# MyGo 构建产物（mygo build 默认输出 dist/，mygo dev 用 .mygo/）
+dist/
+out/
+.mygo/
+*.apk
+*.aab
+*.ipa
+*.app/
+
+# 签名材料绝不入库
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+*keystore-password*
+*password*.txt
+.env
+.env.*
+gradle.properties
+
+# Go
+*.test
+*.out
+
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/

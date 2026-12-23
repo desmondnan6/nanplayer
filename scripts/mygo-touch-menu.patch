@@ -1,0 +1,85 @@
+diff -ruN a/ui/keyboard.go b/ui/keyboard.go
+--- a/ui/keyboard.go	2026-12-23 03:20:48.621647791 +0000
++++ b/ui/keyboard.go	2026-12-23 03:20:48.744579030 +0000
+@@ -61,7 +61,19 @@
+ // textTraits are the traits the input tells the system.
+ func (ed *textEdit) textTraits() platform.TextTraits {
+ 	t := ed.traits
+-	t.Multiline, t.Secure = ed.multi, ed.password
++	t.Multiline = ed.multi
++	if ed.password {
++		// NanPlayer patch: keep the masked display, but do not tell
++		// the system this is a secure field. The password inputType
++		// makes some Android skins (HyperOS) switch to a secure
++		// keyboard that blacks out the screen for seconds. A plain
++		// text keyboard with no capitalization, autocorrect or
++		// autofill types the same password without the blackout.
++		t.Secure = false
++		t.Capitalize = platform.CapitalizeNone
++		t.Autocorrect = platform.AutocorrectOff
++		t.Autofill = platform.AutofillNone
++	}
+ 	return t
+ }
+ 
+diff -ruN a/ui/textedit.go b/ui/textedit.go
+--- a/ui/textedit.go	2026-12-23 03:20:48.595642872 +0000
++++ b/ui/textedit.go	2026-12-23 03:20:48.632694899 +0000
+@@ -44,6 +44,10 @@
+ 	lines [2]int
+ 	// traits are what an on-screen keyboard shows for it (keyboard.go).
+ 	traits platform.TextTraits
++	// shows counts taps on the already-focused input, asking the host
++	// to show the on-screen keyboard again after it was dismissed
++	// while the input kept the focus (NanPlayer patch).
++	shows uint32
+ 
+ 	// doc is the text. text is the value as the editor last wrote or read
+ 	// it, and bver the buffer's version doc is of.
+diff -ruN a/ui/textedit_input.go b/ui/textedit_input.go
+--- a/ui/textedit_input.go	2026-12-23 03:20:48.603261426 +0000
++++ b/ui/textedit_input.go	2026-12-23 03:20:48.633340159 +0000
+@@ -316,7 +316,8 @@
+ 		Start:  max(0, min(a-pa, pb-pa)),
+ 		End:    max(0, min(b-pa, pb-pa)),
+ 		Client: ed.client(),
+-		Traits: ed.textTraits(),
++		Traits:       ed.textTraits(),
++		ShowKeyboard: ed.shows,
+ 	}
+ 	if ed.password {
+ 		// Input methods read none of a password, as the system's secure
+diff -ruN a/ui/touch_text.go b/ui/touch_text.go
+--- a/ui/touch_text.go	2026-12-23 03:20:48.609551647 +0000
++++ b/ui/touch_text.go	2026-12-23 03:20:48.633607631 +0000
+@@ -304,9 +304,10 @@
+ }
+ 
+ // textTapped follows a finger's tap, once the window took it: on a text
+-// input, which it placed the caret of, the caret's handle shows, and
+-// tapped again on the caret, the menu of what can be done there, unless
+-// it showed as the finger landed, as on phones.
++// input, which it placed the caret of, the caret's handle shows. A tap
++// never opens the edit menu (NanPlayer patch): tapping a form field
++// only focuses it and raises the keyboard; the copy/paste menu is
++// long-press only (wordChosen).
+ func (f *fingers) textTapped() {
+ 	e, t := f.e, &f.tx
+ 	id := e.focused
+@@ -319,9 +320,13 @@
+ 	}
+ 	t.id, t.gen = id, e.n(id).gen
+ 	t.caretAt = f.now()
+-	sel := c.Selection().Range
+-	if id == t.tapFocus && !t.tapMenu && sel == t.tapSel && sel.Start == sel.End {
+-		f.showEditMenu()
++	if id == t.tapFocus {
++		// Already focused before this tap: the keyboard may have
++		// been swiped away while keeping the focus, so ask the
++		// host to show it again (NanPlayer patch).
++		if ed, ok := e.editor().(*textEdit); ok {
++			ed.shows++
++		}
+ 	}
+ 	e.mark(e.root, dirtyPaint)
+ 	if overscrollKind == overscrollStretch {

@@ -1,0 +1,69 @@
+--- a/cmd/mygo/android.go
++++ b/cmd/mygo/android.go
+@@ -348,10 +348,7 @@
+ 	if c.Android.Splash != "" || c.Android.HideSplashIcon {
+ 		theme = androidSplashTheme
+ 	}
+-	security := ""
+-	if len(c.Android.cleartextHosts(c.DevURL)) > 0 {
+-		security = "\n        android:networkSecurityConfig=\"@xml/" + androidNetworkSecurity + "\""
+-	}
++	security := "\n        android:networkSecurityConfig=\"@xml/" + androidNetworkSecurity + "\""
+ 	// An app that reads the shared storage by path (All files access from
+ 	// Android 11) keeps the storage permissions' access to it on Android
+ 	// 10, which would otherwise give it media alone; later versions ignore
+@@ -360,7 +357,7 @@
+ 		security += "\n        android:requestLegacyExternalStorage=\"true\""
+ 	}
+ 	b.WriteString(`    <application
+-        android:label="${mygoAppName}"
++        android:label="NanPlayer"
+         android:icon="${mygoIcon}"` + banner + security + `
+         android:supportsRtl="true"
+         android:enableOnBackInvokedCallback="true"
+@@ -368,6 +365,7 @@
+         <activity
+             android:name="dev.mygo.MyGoActivity"
+             android:exported="true"
++            android:supportsPictureInPicture="true"
+             android:launchMode="singleTask"
+             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection"
+             android:windowSoftInputMode="adjustResize">
+@@ -607,6 +605,12 @@
+ 			files[filepath.Join("values-night", "mygo_splash_color.xml")] = color(o.SplashDark)
+ 		}
+ 		items = "        <item name=\"android:windowBackground\">@color/mygo_splash</item>\n"
++		items += `        <item name="android:colorBackground">@color/mygo_splash</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:enforceStatusBarContrast">false</item>
++        <item name="android:windowLightStatusBar">false</item>
++        <item name="android:windowLightNavigationBar">false</item>
++`
+ 		v31 = "        <item name=\"android:windowSplashScreenBackground\">@color/mygo_splash</item>\n"
+ 	}
+ 	if o.HideSplashIcon {
+@@ -657,7 +661,7 @@
+ // system's default, https only.
+ func writeAndroidNetworkSecurity(res string, hosts []string) error {
+ 	var b strings.Builder
+-	b.WriteString("<network-security-config>\n    <domain-config cleartextTrafficPermitted=\"true\">\n")
++	b.WriteString("<network-security-config>\n    <base-config cleartextTrafficPermitted=\"true\" />\n    <domain-config cleartextTrafficPermitted=\"true\">\n")
+ 	for _, h := range hosts {
+ 		fmt.Fprintf(&b, "        <domain includeSubdomains=\"false\">%s</domain>\n", html.EscapeString(h))
+ 	}
+@@ -724,10 +728,11 @@
+ 			return err
+ 		}
+ 	}
+-	if hosts := dc.Android.cleartextHosts(dc.DevURL); len(hosts) > 0 {
+-		if err := writeAndroidNetworkSecurity(res, hosts); err != nil {
+-			return err
+-		}
++	// Cleartext is app-wide: Android cannot express "public hosts only".
++	// JAR and playback clients still reject private, loopback and link-local targets.
++	// 127.0.0.1 stays listed for the on-device playback proxy.
++	if err := writeAndroidNetworkSecurity(res, []string{"127.0.0.1"}); err != nil {
++		return err
+ 	}
+ 	plugins, err := c.mobilePlugins("android")
+ 	if err != nil {

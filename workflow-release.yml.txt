@@ -1,0 +1,59 @@
+# NanPlayer 发版：打 tag v*（如 v0.2.4）时自动构建未签名 iOS IPA 并挂到 Release。
+#
+# iOS：和小幕一样不走 App Store。macOS runner 跑 scripts/mygo-ios.sh 出
+# 未签名真机 IPA，用户用 Sideloadly + 免费 Apple 账号自签安装（7 天续签）。
+#
+# Android：不在 CI 出 Release APK。本地固定签名密钥不进仓库，CI 现生成的
+# debug 签名和本地包签名不同，用户装了无法覆盖升级。Release 的 APK 以本地
+# 固定签名包为准，手动上传；本 workflow 只补 IPA（Release 不存在则创建，
+# 已存在则把 IPA 挂上去，不动已上传的 APK）。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag（如 v0.2.4）"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  MYGO_VERSION: v1.0.0-beta.14
+
+jobs:
+  ios-ipa:
+    name: Unsigned iOS IPA
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build unsigned device IPA
+        run: |
+          GOBIN="$RUNNER_TEMP" go install github.com/egoist/mygo/cmd/mygo@"$MYGO_VERSION"
+          PATH="$RUNNER_TEMP:$PATH" sh scripts/mygo-ios.sh
+          ls -la dist/ios-arm64/
+
+      - name: Attach IPA to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version=$(plutil -extract version raw mygo.json)
+          ipa="dist/ios-arm64/nanplayer-v$version.ipa"
+          test -f "$ipa"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ipa" --clobber
+          else
+            gh release create "$TAG" "$ipa" \
+              --title "NanPlayer $TAG" \
+              --notes "iOS 未签名 IPA：用 Sideloadly 和免费 Apple 账号自签安装，7 天续签。Android APK 为本地固定签名包，见附件。"
+          fi

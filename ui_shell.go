@@ -1,0 +1,390 @@
+// Page data and scroll positions live in the shell across navigation.
+// The bottom bar is the prototype's floating glass capsule.
+package main
+
+import (
+	"context"
+	"runtime"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/playback"
+)
+
+const (
+	tabHome = iota
+	tabPrivate
+	tabLive
+	tabRecord
+	tabSettings
+	// tabSearch is an action, not a page: it opens home search.
+	tabSearch
+)
+
+// Bottom padding lets the last item scroll clear of the floating tab bar.
+const tabPageBottomPadding = 96
+
+type shell struct {
+	win                                   *mygo.Window
+	svc                                   *app.Service
+	playback                              *playback.Service
+	tab                                   int
+	changed                               *ui.Signal[struct{}]
+	homeScroll, settingsScroll, panScroll *ui.ScrollState
+
+	home          homeState
+	record        recordState
+	live          liveState
+	settings      settingsState
+	private       mediaState
+	serversRead   bool
+	serversLoaded bool // the signed-in server list has loaded at least once
+
+	credentialNotice string
+
+	// Overlay pages over the tabs: the player.
+	player    *playerState
+	detail    *mediaDetailState
+	favorites *favoritesState
+	scan      *scanState
+	media     *mediaState
+	files     *fileState
+
+	// insets is the safe area without Bottom, refreshed each page
+	// build. Builders must use it instead of SafeArea().Get(): Get
+	// subscribes the page to inset changes, so the keyboard opening
+	// rebuilt the whole page, recreating overlay sheets (stacked,
+	// misaligned panels) and dropping the focused input (typing
+	// went nowhere in the search box and the add-server form).
+	insets ui.Insets
+
+	playbackInactive bool
+	pip              pictureInPicture
+}
+
+func newShell(a *app.App) *shell {
+	sh := &shell{svc: a.Service, playback: a.Playback}
+	sh.pip.separateLayer = runtime.GOOS == "ios"
+	if a.TemporaryCredentials() {
+		sh.credentialNotice = "系统安全存储暂时不可用。本次登录仅在应用运行期间有效，重启后需重新登录。"
+	}
+	a.Playback.SetSniffer(sh.sniffPage)
+	return sh
+}
+
+// The model is shared with service callbacks. Notify the mounted page after
+// a UI action or a posted result. Inputs, posters and playback progress have
+// their own bindings so they don't remount the page on each change.
+func (s *shell) refresh() {
+	if s.changed != nil {
+		s.changed.Notify()
+	}
+}
+
+func (s *shell) action(fn func()) func() {
+	return func() {
+		fn()
+		s.refresh()
+	}
+}
+
+func (s *shell) update(fn func()) {
+	if s.win == nil {
+		fn()
+		return
+	}
+	s.win.Update(s.action(fn))
+}
+
+func keepScroll(state **ui.ScrollState) *ui.ScrollState {
+	if *state == nil {
+		*state = ui.NewScrollState()
+	}
+	return *state
+}
+
+func (s *shell) view() {
+	c := ui.Current()
+	if !s.serversRead && s.svc != nil {
+		s.serversRead = true
+		s.loadMediaServers(&s.private)
+	}
+	theme := appTheme()
+	ui.Effect(func() { c.SetTheme(theme.WithPreferences(c.Preferences())) })
+	s.changed = ui.NewSignal(struct{}{})
+	// Grids and episode rows measure the usable width when built. A keyboard
+	// changes the bottom inset only, so it needn't rebuild those rows.
+	// Bottom excluded: the keyboard changes it alone and must not
+	// rebuild the page (see shell.insets).
+	edgeInsets := ui.NewMemo(func() ui.Insets {
+		in := c.SafeArea().Get()
+		return ui.Insets{Top: in.Top, Left: in.Left, Right: in.Right}
+	})
+	ui.Overlay(func() {
+		ui.Dynamic(func() {
+			s.changed.Get()
+			c.Size().Get()
+			s.insets = edgeInsets.Get()
+			c.Preferences()
+			if s.player != nil {
+				c.WindowHidden().Get()
+				if s.player.fullscreen {
+					c.SafeArea().Get()
+				}
+			}
+			if s.canGoBack() {
+				ui.Shortcut(0, ui.KeyBack, s.action(s.goBack))
+				ui.Shortcut(0, ui.KeyEscape, s.action(s.goBack))
+			}
+			s.page()
+		})
+	})
+}
+
+// The window root is padded by the safe area. Paint the backdrop edge to
+// edge in an overlay and inset the interactive parts.
+func (s *shell) page() {
+	c := ui.Current()
+	page := ui.Column().Key("shell").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.TextColor(colText))
+	// The keyboard changes only the padding, keeping the focused input mounted.
+	page.Style(style.Padding(func() style.Edges {
+		in := c.SafeArea().Get()
+		if s.player == nil && s.detail != nil {
+			// The detail backdrop bleeds edge to edge; the page
+			// insets its own controls.
+			return style.Pad(0)
+		}
+		if s.player == nil && s.detail == nil && s.favorites == nil && s.scan == nil &&
+			s.media == nil && s.files == nil && s.tab == tabHome {
+			// The home hero bleeds edge to edge; the page insets
+			// its own controls and sections.
+			return style.Pad(0)
+		}
+		if s.player != nil {
+			if s.pip.active && !s.pip.separateLayer {
+				return style.Pad(0)
+			}
+			if s.player.fullscreen {
+				return style.Pad(in.Top, 0, 0, 0)
+			}
+			return style.Pad(in.Top, 0, in.Bottom, 0)
+		}
+		return style.Pad(in.Top, in.Right, in.Bottom, in.Left)
+	})).Draw(drawBackdrop)
+	page.Children(func() {
+		// Overlay pages replace the tabs wholesale; the tab
+		// states underneath stay alive for the return.
+		if s.player != nil {
+			if s.pip.active && !s.pip.separateLayer {
+				size := c.Size().Peek()
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(colVideoBG)).Children(func() {
+					if s.player.player != nil {
+						playerVideo(s.player, size.Width, size.Height)
+					}
+				})
+				return
+			}
+			s.playerView()
+			return
+		}
+		if s.scan != nil {
+			s.scanView()
+			return
+		}
+		if s.detail != nil {
+			s.mediaDetailView()
+			return
+		}
+		if s.favorites != nil {
+			s.favoritesView()
+			return
+		}
+		if s.files != nil && s.files.browsing {
+			s.fileBrowseView()
+			return
+		}
+		ui.Box().Key(s.tab).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+			switch s.tab {
+			case tabPrivate:
+				s.privateLibrary()
+			case tabLive:
+				s.liveView()
+			case tabRecord:
+				s.recordView()
+			case tabSettings:
+				s.settingsView()
+			default:
+				s.homeView()
+			}
+		})
+		if s.media != nil {
+			s.mediaSheet(s.media)
+		}
+		if s.files != nil && s.files.sheet {
+			s.fileSheet()
+		}
+		ui.Dynamic(s.tabBar)
+	})
+}
+
+func (s *shell) tabBar() {
+	c := ui.Current()
+	insets := c.SafeArea().Get()
+	right, bottom, left := insets.Right, insets.Bottom, insets.Left
+	if bottom > 120 { // keyboard up
+		return
+	}
+	if s.detail != nil || s.favorites != nil || s.media != nil || (s.files != nil && (s.files.sheet || s.files.browsing)) || (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.settings.aboutOpen)) ||
+		(s.tab == tabLive && s.live.importOpen) {
+		return
+	}
+	// Absolute edges are the window's, so the bar has to clear the
+	// gesture area itself.
+	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(max(11, left)), style.Right(max(11, right)), style.Bottom(10+bottom), style.Radius(999), style.Padding(4, 4), style.Gap(3)).Role(ui.RoleTabList)
+	liquidGlassChrome(bar).Children(func() {
+		for i, t := range shellTabs {
+			on := t.tab == s.tab && !(t.tab == tabHome && s.homeSearchActive())
+			if t.tab == tabSearch {
+				on = s.tab == tabHome && s.homeSearchActive()
+			}
+			labelCol, iconCol := colMuted, colMuted
+			item := ui.Column().Key(i).Style(style.Grow(1), style.Basis(0), style.Align(style.Center), style.Padding(4, 0, 3, 0), style.Gap(1), style.Radius(999)).
+				Role(ui.RoleTab).Label(t.label).Checked(on)
+			item.Style(style.MinHeight(44), style.Justify(style.Center))
+			if on {
+				labelCol, iconCol = colAccentLt, colAccent
+				item.Style(style.Background(colAccentSft))
+			}
+			item.Children(func() {
+				iconBox(20, iconCol, t.icon)
+				ui.Text(t.label).Style(style.FontSize(10), style.TextColor(labelCol), ui.TextShadow(0, 1, 2, style.RGBA(0, 0, 0, 0.35)), style.NoWrap(true))
+			})
+			item.OnClick(s.action(func() {
+				if t.tab == tabSearch {
+					s.tab = tabHome
+					s.home.searchOpen = true
+					return
+				}
+				if (s.tab == tabHome || s.tab == tabRecord) && t.tab != s.tab {
+					s.home.resumeRequest++
+				}
+				if s.homeSearchActive() {
+					s.exitHomeSearch()
+				}
+				s.tab = t.tab
+				if t.tab == tabRecord {
+					s.loadRecord()
+				}
+			}))
+		}
+	})
+}
+
+type shellTab struct {
+	label string
+	icon  iconDraw
+	tab   int
+}
+
+// Tab icons share a 24×24 view box and a 1.8 stroke. SenPlayer's
+// five (首页/资源库/记录/设置/搜索) plus 直播, which stays.
+var shellTabs = []shellTab{
+	{"首页", iconHome, tabHome},
+	{"资源库", iconLayers, tabPrivate},
+	{"直播", iconTV, tabLive},
+	{"记录", iconRecord, tabRecord},
+	{"设置", iconGear, tabSettings},
+	{"搜索", iconSearch, tabSearch},
+}
+
+// background runs fn off the UI thread with a cancellable context
+// derived from context.Background (page loads/searches).
+func background(fn func(ctx context.Context)) context.CancelFunc {
+	ctx, cancel := context.WithCancel(context.Background())
+	go logging.Guard("background", func() { fn(ctx) })
+	return cancel
+}
+
+// closeOtherSheets closes every sheet/menu except the named one
+// ("media", "files", "settings", "url"), so opening a sheet never
+// stacks it over another.
+func (s *shell) closeOtherSheets(keep string) {
+	if keep != "media" {
+		s.media = nil
+	}
+	if keep != "files" && s.files != nil {
+		s.files.sheet, s.files.form = false, nil
+	}
+	if keep != "settings" {
+		s.settings.sheet = setSheetNone
+		s.settings.panOpen = false
+		s.live.importOpen = false
+	}
+	if keep != "url" {
+		s.private.urlOpen = false
+	}
+	s.private.menu = ""
+}
+
+// canGoBack reports whether the system back key has somewhere to go.
+func (s *shell) canGoBack() bool {
+	return s.player != nil || s.detail != nil || s.favorites != nil || s.media != nil || s.scan != nil ||
+		(s.files != nil && (s.files.sheet || s.files.browsing)) ||
+		s.settings.sheet != setSheetNone ||
+		s.settings.panOpen || s.live.importOpen || s.tab != tabHome ||
+		s.homeSearchActive()
+}
+
+// goBack unwinds one level of UI, innermost first.
+func (s *shell) goBack() {
+	switch {
+	case s.player != nil:
+		p := s.player
+		switch {
+		case p.locked:
+			// Locked: back does nothing; the floating unlock button
+			// is the way out.
+		case p.panel != panelNone:
+			p.panel = panelNone
+		case p.fullscreen:
+			s.exitFullscreen(p)
+		default:
+			s.closePlayer()
+		}
+	case s.detail != nil:
+		s.closeMediaDetail()
+	case s.favorites != nil:
+		s.closeFavorites()
+	case s.media != nil:
+		s.mediaBack()
+	case s.files != nil && (s.files.sheet || s.files.browsing):
+		s.fileBack()
+	case s.scan != nil:
+		s.closeScan()
+	case s.settings.sheet == setSheetPanLogin:
+		s.closePanLogin()
+	case s.settings.sheet == setSheetUpdate:
+		s.dismissUpdateSheet()
+	case s.settings.aboutOpen:
+		s.settings.aboutOpen = false
+		s.settings.notice = ""
+	case s.settings.panOpen:
+		s.settings.panOpen = false
+	case s.live.importOpen:
+		s.live.importOpen = false
+	case s.settings.sheet == setSheetImportLive:
+		s.settings.sheet = setSheetLiveSources
+	case s.settings.sheet != setSheetNone:
+		s.settings.sheet = setSheetNone
+	case s.tab == tabPrivate && len(s.private.browse) > 1:
+		s.private.backToParent()
+	case s.tab == tabHome && s.homeSearchActive():
+		s.exitHomeSearch()
+	case s.tab != tabHome:
+		s.tab = tabHome
+	}
+}

@@ -1,0 +1,3 @@
+// Mobilempv loads its sibling @rpath/Libmpv.framework/Libmpv.
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks
+CODE_SIGNING_ALLOWED = NO

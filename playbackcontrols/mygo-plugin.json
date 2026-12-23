@@ -1,0 +1,14 @@
+{
+  "mobile": {
+    "id": "playbackcontrols",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "PlaybackControlsPlugin",
+      "permissions": ["MODIFY_AUDIO_SETTINGS"]
+    },
+    "ios": {
+      "sources": ["ios/*.swift"],
+      "class": "PlaybackControlsPlugin"
+    }
+  }
+}
