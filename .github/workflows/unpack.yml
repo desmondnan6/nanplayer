@@ -1,0 +1,37 @@
+name: unpack
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source zip
+        run: |
+          set -e
+          cp .github/workflows/unpack.yml /tmp/unpack.yml
+          unzip -o nanplayer-source-v0.2.4.zip
+          rm -f nanplayer-source-v0.2.4.zip
+          mkdir -p .github/workflows
+          cp /tmp/unpack.yml .github/workflows/unpack.yml
+          for f in .github/workflows/*.yml; do
+            b=$(basename "$f")
+            if [ "$b" != "unpack.yml" ]; then
+              git show HEAD:.github/workflows/$b > /tmp/old-$b 2>/dev/null || true
+              if cmp -s "$f" /tmp/old-$b; then
+                echo "unchanged $b"
+              else
+                mv "$f" "workflow-$b.txt"
+                if [ -s /tmp/old-$b ]; then cp /tmp/old-$b "$f"; fi
+                echo "staged workflow-$b.txt for manual restore"
+              fi
+            fi
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "NanPlayer v0.2.4 修复表单键盘闪退与 sheet 叠加" || echo "nothing to commit"
+          git push
