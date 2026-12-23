@@ -273,7 +273,7 @@ func (s *shell) libraryMenuRows(m *mediaState) []libraryMenuRow {
 	switch {
 	case m.menu == "add":
 		return []libraryMenuRow{
-			{"添加服务器", func() { s.openMediaSettings() }},
+			{"添加服务器", func() { s.openMediaAdd() }},
 			{"添加文件服务器", func() { s.openFileSettings() }},
 			{"本地文件", s.pickLocalFile},
 			{"网络链接", func() { s.closeOtherSheets("url"); m.urlOpen, m.urlErr = true, "" }},

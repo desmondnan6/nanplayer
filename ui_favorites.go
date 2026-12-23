@@ -50,7 +50,7 @@ func (s *shell) loadFavorites() {
 	if len(s.private.servers) == 0 || s.svc == nil {
 		f.busy, f.loaded = false, true
 		f.hits = nil
-		f.err = "还没添加服务器，先在「设置 → 资源库」添加 Emby / Jellyfin / Plex 服务器。"
+		f.err = "还没添加服务器，先在底栏「资源库」添加 Emby / Jellyfin / Plex 服务器。"
 		f.notice = ""
 		return
 	}
@@ -61,7 +61,7 @@ func (s *shell) loadFavorites() {
 	account, ok := s.currentHomeServer()
 	if !ok {
 		f.busy, f.loaded = false, true
-		f.err = "还没添加服务器，先在「设置 → 资源库」添加 Emby / Jellyfin / Plex 服务器。"
+		f.err = "还没添加服务器，先在底栏「资源库」添加 Emby / Jellyfin / Plex 服务器。"
 		return
 	}
 	servers := []store.MediaServer{account}

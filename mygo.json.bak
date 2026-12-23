@@ -1,0 +1,30 @@
+{
+  "displayName": "NanPlayer",
+  "identifier": "dev.arixbit.xiaomu",
+  "name": "NanPlayer",
+  "i18n": {
+    "dir": "locales",
+    "source": "en"
+  },
+  "urlSchemes": [
+    "xiaomu"
+  ],
+  "version": "0.2.4",
+  "icon": "resources/icon.png",
+  "ios": {
+    "distribution": "unsigned",
+    "backgroundModes": [
+      "audio"
+    ],
+    "infoPlist": {
+      "CFBundleDisplayName": "NanPlayer",
+      "CFBundleName": "NanPlayer"
+    }
+  },
+  "android": {
+    "splash": "#0b1530",
+    "abis": [
+      "arm64"
+    ]
+  }
+}

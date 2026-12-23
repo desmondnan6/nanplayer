@@ -286,7 +286,7 @@ func (s *shell) homeSearch() {
 		return
 	}
 	if len(s.private.servers) == 0 {
-		s.home.searchErr = "还没添加服务器，先在「设置 → 媒体库」添加 Emby / Jellyfin / Plex 服务器。"
+		s.home.searchErr = "还没添加服务器，先在底栏「资源库」添加 Emby / Jellyfin / Plex 服务器。"
 		s.home.searchDone = true
 		return
 	}
@@ -481,9 +481,9 @@ func (s *shell) homeSections() {
 	}
 	if s.home.cwLoaded && !showContinueSection(s.home.cw) {
 		sectionTitle("资源库")
-		ui.Text("在「设置 → 资源库」添加 Emby / Jellyfin / Plex 服务器，或在「直播」里看频道。").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(12, 16))
+		ui.Text("在底栏「资源库」添加 Emby / Jellyfin / Plex 服务器，或在「直播」里看频道。").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(12, 16))
 		accentButton("＋ 添加服务器").Style(style.Margin(4, 16)).OnClick(s.action(func() {
-			s.openMediaSettings()
+			s.openMediaAdd()
 		}))
 	}
 }

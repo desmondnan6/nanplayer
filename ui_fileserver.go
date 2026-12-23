@@ -336,7 +336,7 @@ func (s *shell) fileFormSheet() {
 			passLabel = "密码（留空不改）"
 		}
 		fieldLabel(passLabel)
-		password := fieldInput(&f.pass, "服务器密码").Password(true).ReturnKey(ui.ReturnGo)
+		password := fieldInput(&f.pass, "服务器密码").Password(true).Keyboard(ui.KeyboardASCII).ReturnKey(ui.ReturnGo)
 		password.Label("密码").Disabled(f.busy)
 		label := "保存并测试连接"
 		if f.busy {

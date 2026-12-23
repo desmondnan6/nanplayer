@@ -68,6 +68,15 @@ func (s *shell) openMediaSettings() {
 	s.loadMediaServers(m)
 }
 
+// openMediaAdd goes straight to the add-server form: routing through
+// the manage sheet first flashed it under the form.
+func (s *shell) openMediaAdd() {
+	s.closeOtherSheets("media")
+	m := &mediaState{form: &store.MediaServer{}, useHTTPS: true}
+	s.media = m
+	s.loadMediaServers(m)
+}
+
 func (s *shell) loadMediaServers(m *mediaState) {
 	m.busy, m.err = true, ""
 	go logging.Guard("loadMediaServers", func() {
@@ -372,7 +381,7 @@ func (s *shell) mediaLoginSheet(m *mediaState) {
 		if plex {
 			passHint = "粘贴 X-Plex-Token"
 		}
-		password := fieldInput(&m.pass, passHint).Password(true).ReturnKey(ui.ReturnGo)
+		password := fieldInput(&m.pass, passHint).Password(true).Keyboard(ui.KeyboardASCII).ReturnKey(ui.ReturnGo)
 		password.Label("密码").Disabled(m.busy)
 		label := "登录"
 		if m.busy {

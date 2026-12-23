@@ -5,6 +5,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/egoist/mygo/style"
@@ -117,6 +118,14 @@ func (s *shell) sheetShell(title string, onClose func(), body func()) {
 	ui.Overlay(func() {
 		mask := ui.Box().Key("sheet-mask").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.Background(colMask))
 		mask.OnClick(s.action(func() {
+			// While the keyboard is up the panel is animating with
+			// the inset; a tap meant for a field can land on the
+			// mask as the panel moves and would close the form
+			// mid-typing, losing the input. Mask taps only close
+			// with the keyboard down; ✕ and system back still work.
+			if c.SafeArea().Get().Bottom > 100 {
+				return
+			}
 			onClose()
 		}))
 		sheet := ui.Column().Key("sheet-panel").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0),
@@ -208,18 +217,17 @@ func textInput(value *string) *ui.TextInputElement {
 
 func fieldInput(value *string, placeholder string) *ui.TextInputElement {
 	in := textInput(value).Placeholder(placeholder)
+	// Stable identity per bound field: without it a rebuild can
+	// rebind the focused editor to a sibling field, flipping the
+	// keyboard type (number port <-> text password) and restarting
+	// the IME mid-typing, which looks like the keyboard crashing.
+	in.Key(fmt.Sprintf("field-%p", value))
 	in.Style(style.FontSize(15), style.Background(colFlat2), style.BorderWidth(1), style.BorderColor(colLine), style.Radius(14), style.Padding(12, 12), style.Width(style.Fill))
-	// Sheet fields only: taking the focus scrolls the field fully
-	// into the sheet's viewport. The engine already reveals the
-	// focused field as the keyboard raises the bottom inset, but a
-	// tap that switches fields with the keyboard already up gets no
-	// reveal, so a field half-clipped at the viewport's bottom edge
-	// would stay half-hidden behind the keyboard.
-	in.OnFocus(func(focused bool) {
-		if focused {
-			in.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
-		}
-	})
+	// No ScrollIntoView on focus: the sheet already lifts above the
+	// keyboard via reactive padding and the engine reveals the
+	// focused field as the inset grows. Scrolling again on focus
+	// fought that animation and made the form jump up and down
+	// while the keyboard switched layouts.
 	return in
 }
 
