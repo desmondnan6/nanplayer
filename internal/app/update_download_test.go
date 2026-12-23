@@ -874,7 +874,7 @@ func TestDirectInstallers(t *testing.T) {
 	if !DirectIPA(githubDownload+"1.2.3/nanplayer-v1.2.3.ipa") || !DirectAPK(githubDownload+"1.2.3/nanplayer-v1.2.3.apk") {
 		t.Fatal("github release installers not recognized")
 	}
-	for _, prefix := range []string{cnbDownload, "https://github.com/other/repo/releases/download/v"} {
+	for _, prefix := range []string{"https://cnb.cool/arixbit/xiaomu-releases/-/releases/download/mobile-v", "https://github.com/other/repo/releases/download/v"} {
 		if DirectIPA(prefix+"1.2.3/nanplayer-v1.2.3.ipa") || DirectAPK(prefix+"1.2.3/nanplayer-v1.2.3.apk") {
 			t.Fatal("unexpected upstream entry")
 		}
@@ -886,7 +886,7 @@ func TestDownloadRelease(t *testing.T) {
 	const name = "nanplayer-v1.2.3.apk"
 	const base = primaryOrigin + "/mobile/v1.2.3/"
 	const backup = backupOrigin + "/mobile/v1.2.3/"
-	const cnb = cnbDownload + "1.2.3/"
+	const cnb = githubDownload + "1.2.3/"
 	const github = "https://github.com/xu619231923-hash/nanplayer/releases/download/v1.2.3/"
 	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(apk)), name)
 	for _, scenario := range []string{"bad sums", "github cdn", "backup", "changed digest", "wrong version", "wrong file", "301", "cdn", "bad redirect", "bad checksum", "manifest offline", "resume", "cancel", "signed error"} {
@@ -895,6 +895,7 @@ func TestDownloadRelease(t *testing.T) {
 			defer cancel()
 			dest := filepath.Join(t.TempDir(), "update.apk")
 			var fallback, triedBackup bool
+			assetSumsSeen := 0
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				response := func(code int, body string) *http.Response {
 					return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}
@@ -912,7 +913,7 @@ func TestDownloadRelease(t *testing.T) {
 					case "github cdn":
 						target = github + file
 					case "wrong version":
-						target = cnbDownload + "1.2.4/" + file
+						target = githubDownload + "1.2.4/" + file
 					case "wrong file":
 						target = cnb + name
 					case "301":
@@ -934,22 +935,43 @@ func TestDownloadRelease(t *testing.T) {
 						return response(503, ""), nil
 					}
 				case cnb + "SHA256SUMS", cnb + name:
+					if scenario == "changed digest" && assetSumsSeen >= 2 && strings.HasSuffix(r.URL.Path, name) {
+						break
+					}
+					if r.Response == nil {
+						// Direct GitHub source fetch (fallback origin):
+						// serve sums/APK here instead of the asset hop.
+						fallback = true
+						if scenario == "github cdn" {
+							res := response(302, "")
+							res.Header.Set("Location", "https://release-assets.githubusercontent.com/blob?file="+filepath.Base(r.URL.Path))
+							return res, nil
+						}
+						if strings.HasSuffix(r.URL.Path, "SHA256SUMS") {
+							if scenario == "signed error" {
+								return nil, errors.New("sig=private")
+							}
+							return response(200, sums), nil
+						}
+						break
+					}
 					redirect := response(302, "")
-					host := "asset.cnb.cool"
+					host := "release-assets.githubusercontent.com"
 					if scenario == "bad redirect" {
-						host = "asset.cnb.cool.example.com"
+						host = "release-assets.githubusercontent.com.example.com"
 					}
 					redirect.Header.Set("Location", "https://"+host+"/"+filepath.Base(r.URL.Path)+"?sig=private")
 					return redirect, nil
-				case "https://asset.cnb.cool/SHA256SUMS?sig=private":
+				case "https://release-assets.githubusercontent.com/SHA256SUMS?sig=private":
 					if scenario == "bad sums" {
 						return response(200, "invalid"), nil
 					}
-					if scenario == "changed digest" {
+					assetSumsSeen++
+					if scenario == "changed digest" && assetSumsSeen == 1 {
 						return response(200, fmt.Sprintf("%064x  %s\n", 0, name)), nil
 					}
 					return response(200, sums), nil
-				case "https://asset.cnb.cool/" + name + "?sig=private":
+				case "https://release-assets.githubusercontent.com/" + name + "?sig=private":
 					switch scenario {
 					case "bad checksum":
 						return response(200, apk+"corrupt"), nil
@@ -962,20 +984,6 @@ func TestDownloadRelease(t *testing.T) {
 						return nil, ctx.Err()
 					}
 					return response(200, apk), nil
-				case github + "SHA256SUMS", github + name:
-					if scenario == "github cdn" {
-						res := response(302, "")
-						res.Header.Set("Location", "https://release-assets.githubusercontent.com/blob?file="+filepath.Base(r.URL.Path))
-						return res, nil
-					}
-					if r.URL.String() == github+name {
-						break
-					}
-					fallback = r.Response == nil
-					if scenario == "signed error" {
-						return nil, errors.New("sig=private")
-					}
-					return response(200, sums), nil
 				case "https://release-assets.githubusercontent.com/blob?file=SHA256SUMS":
 					return response(200, sums), nil
 				case "https://release-assets.githubusercontent.com/blob?file=" + name:
@@ -1039,12 +1047,12 @@ func TestManifestToDownloadTLS(t *testing.T) {
 		case backupOrigin + manifestPath:
 			io.WriteString(w, manifestFixture(v))
 		case backupOrigin + mobilePath + v + "/SHA256SUMS", backupOrigin + mobilePath + v + "/" + name:
-			http.Redirect(w, r, cnbDownload+v+"/"+filepath.Base(r.URL.Path), http.StatusFound)
-		case cnbDownload + v + "/SHA256SUMS", cnbDownload + v + "/" + name:
-			http.Redirect(w, r, "https://asset.cnb.cool/"+filepath.Base(r.URL.Path)+"?sig=private", http.StatusFound)
-		case "https://asset.cnb.cool/SHA256SUMS?sig=private":
+			http.Redirect(w, r, githubDownload+v+"/"+filepath.Base(r.URL.Path), http.StatusFound)
+		case githubDownload + v + "/SHA256SUMS", githubDownload + v + "/" + name:
+			http.Redirect(w, r, "https://release-assets.githubusercontent.com/"+filepath.Base(r.URL.Path)+"?sig=private", http.StatusFound)
+		case "https://release-assets.githubusercontent.com/SHA256SUMS?sig=private":
 			fmt.Fprintf(w, "%x  %s\n", sha256.Sum256([]byte(apk)), name)
-		case "https://asset.cnb.cool/" + name + "?sig=private":
+		case "https://release-assets.githubusercontent.com/" + name + "?sig=private":
 			io.WriteString(w, apk)
 		default:
 			t.Error("unexpected request")
@@ -1098,9 +1106,8 @@ func TestRoutesCannotSupplyReleaseBytes(t *testing.T) {
 					case origin + mobilePath + dir + "SHA256SUMS":
 						if scenario != "matching pair" {
 							res.StatusCode = 302
-							res.Header.Set("Location", cnbDownload+dir+"SHA256SUMS")
+							res.Header.Set("Location", githubDownload+dir+"SHA256SUMS")
 						}
-					case cnbDownload + dir + "SHA256SUMS":
 					case origin + mobilePath + dir + name:
 						body = apk
 						if scenario == "partial" {

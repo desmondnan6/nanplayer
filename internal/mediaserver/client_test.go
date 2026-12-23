@@ -824,10 +824,10 @@ func TestItemDetailEmby(t *testing.T) {
 	if len(detail.Genres) != 2 || len(detail.People) != 2 || detail.People[1].Role != "主角" {
 		t.Fatalf("genres/people = %v %+v", detail.Genres, detail.People)
 	}
-	if detail.PosterURL != server.URL+"/Items/m1/Images/Primary?maxHeight=720&quality=85" {
+	if detail.PosterURL != server.URL+"/Items/m1/Images/Primary?maxHeight=1600&quality=90" {
 		t.Fatalf("poster = %s", detail.PosterURL)
 	}
-	if detail.BackdropURL != server.URL+"/Items/m1/Images/Backdrop/0?maxWidth=1280&quality=80" {
+	if detail.BackdropURL != server.URL+"/Items/m1/Images/Backdrop/0?maxWidth=1920&quality=90" {
 		t.Fatalf("backdrop = %s", detail.BackdropURL)
 	}
 }
@@ -855,7 +855,7 @@ func TestItemDetailJellyfinEpisodeParentBackdrop(t *testing.T) {
 	if detail.Item.SeriesName != "示例剧" || detail.Overview != "本集剧情。" {
 		t.Fatalf("detail = %+v", detail)
 	}
-	if detail.BackdropURL != server.URL+"/Items/s1/Images/Backdrop/0?maxWidth=1280&quality=80" {
+	if detail.BackdropURL != server.URL+"/Items/s1/Images/Backdrop/0?maxWidth=1920&quality=90" {
 		t.Fatalf("backdrop = %s", detail.BackdropURL)
 	}
 	if detail.Rating != 0 || detail.RuntimeMinutes != 0 {

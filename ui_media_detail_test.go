@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
@@ -39,12 +43,12 @@ func TestDetailMetaParts(t *testing.T) {
 			FrameRate: 23.976, SizeBytes: 16231956480,
 		},
 	}
-	got := strings.Join(detailMetaParts(item, detail), "  ")
+	got := strings.Join(detailMetaParts(item, detail, 0), "  ")
 	want := "2小时46分钟  2026年9月23日  4K  HDR  23.976FPS  15.12G"
 	if got != want {
 		t.Fatalf("meta = %q, want %q", got, want)
 	}
-	if got := detailMetaParts(item, nil); len(got) != 1 || got[0] != "2024" {
+	if got := detailMetaParts(item, nil, 0); len(got) != 1 || got[0] != "2024" {
 		t.Fatalf("seed meta = %v", got)
 	}
 	if personTypeLabel("Actor") != "演员" || personTypeLabel("Director") != "导演" {
@@ -368,5 +372,87 @@ func TestDetailRatingBadges(t *testing.T) {
 	}
 	if got := detailRatingBadges(&mediaDetailState{}); len(got) != 0 {
 		t.Fatalf("no ratings = %+v", got)
+	}
+}
+
+func TestDetailTrailerAudioCommentHelpers(t *testing.T) {
+	d := &mediaDetailState{detail: &mediaserver.Detail{
+		TrailerURL: "https://example.com/trailer",
+		Links:      []mediaserver.ExternalLink{{Name: "豆瓣", URL: "https://example.com/douban"}},
+		Sources: []mediaserver.MediaSourceInfo{{Streams: []mediaserver.StreamInfo{
+			{Kind: "video", Codec: "hevc"},
+			{Kind: "audio", Codec: "aac", Language: "chi"},
+		}}},
+	}}
+	if got := detailStreams(d, "audio"); len(got) != 1 || got[0].Codec != "aac" {
+		t.Fatalf("audio streams = %+v", got)
+	}
+	link, ok := detailCommentLink(d)
+	if !ok || link.Name != "豆瓣" {
+		t.Fatalf("comment link = %+v %v", link, ok)
+	}
+	if _, ok := detailCommentLink(&mediaDetailState{}); ok {
+		t.Fatal("comment link without detail must be absent")
+	}
+}
+
+// Switching version must refresh the spec line to that file.
+func TestDetailMetaPartsFollowsSource(t *testing.T) {
+	item := mediaserver.Item{Name: "示例电影", Year: "2024"}
+	detail := &mediaserver.Detail{
+		RuntimeMinutes: 100,
+		Media:          mediaserver.MediaInfo{Width: 3840, Height: 2160, HDR: "HDR", SizeBytes: 90 << 30},
+		Sources: []mediaserver.MediaSourceInfo{
+			{ID: "a", SizeBytes: 90 << 30, Streams: []mediaserver.StreamInfo{
+				{Kind: "video", Codec: "hevc", Width: 3840, Height: 2160, VideoRange: "HDR", FrameRate: 23.976},
+			}},
+			{ID: "b", SizeBytes: 8 << 30, Streams: []mediaserver.StreamInfo{
+				{Kind: "video", Codec: "h264", Width: 1920, Height: 1080, VideoRange: "SDR", FrameRate: 25},
+			}},
+		},
+	}
+	got := strings.Join(detailMetaParts(item, detail, 1), "  ")
+	if !strings.Contains(got, "1080P") || strings.Contains(got, "4K") || strings.Contains(got, "HDR") {
+		t.Fatalf("meta after version switch = %q", got)
+	}
+}
+
+// Brown art yields a dark brown page background, not navy.
+func TestDominantColor(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.Set(x, y, color.RGBA{160, 110, 70, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, ok := dominantColor(buf.Bytes())
+	if !ok || !(r > g && g > b) || r > 110 {
+		t.Fatalf("dominant = %d,%d,%d ok=%v", r, g, b, ok)
+	}
+	if _, _, _, ok := dominantColor([]byte("nope")); ok {
+		t.Fatal("garbage should not yield a color")
+	}
+}
+
+func TestResumeLabelAndMovieOverviewPrefix(t *testing.T) {
+	movie := mediaserver.Item{ID: "m1", Name: "示例片", Type: "Movie", Playable: true}
+	d := &mediaDetailState{detail: &mediaserver.Detail{ResumeSeconds: 32, Overview: "简介"}}
+	if got := resumeLabel(d, movie); got != "继续播放  00:00:32" {
+		t.Fatalf("resume label = %q", got)
+	}
+	if got := detailOverviewText(d, movie); got != "[示例片] 简介" {
+		t.Fatalf("overview = %q", got)
+	}
+	d.detail.Overview = "[示例片] 简介"
+	if got := detailOverviewText(d, movie); got != "[示例片] 简介" {
+		t.Fatalf("double prefix = %q", got)
+	}
+	d.detail.ResumeSeconds = 0
+	if got := resumeLabel(d, movie); got != "" {
+		t.Fatalf("no resume label = %q", got)
 	}
 }

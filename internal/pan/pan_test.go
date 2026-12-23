@@ -1076,3 +1076,14 @@ func TestIsNativePlayableFilenameFor(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnDriveEpisodeID(t *testing.T) {
+	item := FileItem{Provider: ProviderQuark, FileID: "f1", Name: "示例.mkv", Size: 42, Own: true}
+	got, ok := DecodeEpisodeID(EncodeEpisodeID(item))
+	if !ok || !got.Own || got.FileID != "f1" || got.Provider != ProviderQuark {
+		t.Fatalf("own episode roundtrip = %+v ok=%v", got, ok)
+	}
+	if !IsPanLink(EncodeEpisodeID(item)) {
+		t.Fatal("own episode id should be a pan link")
+	}
+}

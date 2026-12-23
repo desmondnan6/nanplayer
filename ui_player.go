@@ -88,7 +88,14 @@ type playerState struct {
 	// mediaSourceID pins a chosen 资源版本 ("" = server-best);
 	// reset when the episode changes.
 	mediaSourceID string
-	extSubLoaded  map[int]bool
+	// Detail-page subtitle preset: picked stream (matched by
+	// language/title in-file, by index for external) or disabled.
+	presetSubPicked bool
+	presetSubOff    bool
+	presetSubIndex  int
+	presetSubLang   string
+	presetSubTitle  string
+	extSubLoaded    map[int]bool
 	// Decode mode for this session (settingDecodeMode) and whether
 	// the current episode already retried in software after an mpv
 	// startup failure.
@@ -123,24 +130,25 @@ type playerState struct {
 	needsSourceDetail bool // selected source has no loaded detail yet
 
 	// Engine wiring.
-	opened       *playback.Opened
-	player       videoEngine
-	vp           videoplayer.State
-	bufferAfter  time.Time // zero when playback is not requested
-	bufferSpeed  bufferDownloadSample
-	opening      bool
-	openErr      string
-	recorder     *playback.Recorder
-	startPos     float64
-	seeked       bool
-	rate         float64
-	seekPos      float64
-	seekValue    *ui.Signal[float64]
-	seekDragging bool
-	dmLayer      ui.Element
-	episodeCtx   context.Context
-	cancel       context.CancelFunc
-	releaseAwake func()
+	opened         *playback.Opened
+	player         videoEngine
+	vp             videoplayer.State
+	bufferAfter    time.Time // zero when playback is not requested
+	bufferSpeed    bufferDownloadSample
+	opening        bool
+	openErr        string
+	recorder       *playback.Recorder
+	startPos       float64
+	forceStartZero bool // ↻ from detail: ignore resume point once
+	seeked         bool
+	rate           float64
+	seekPos        float64
+	seekValue      *ui.Signal[float64]
+	seekDragging   bool
+	dmLayer        ui.Element
+	episodeCtx     context.Context
+	cancel         context.CancelFunc
+	releaseAwake   func()
 
 	needsQuarkLogin bool
 
@@ -247,7 +255,9 @@ func (s *shell) loadPlaybackPrefs(p *playerState) {
 
 func (s *shell) launchPlayer(p *playerState) {
 	p.rate = 1
-	p.mediaAudioIndex = -1
+	if p.mediaAudioIndex == 0 {
+		p.mediaAudioIndex = -1
+	}
 	p.controlsUntil = time.Now().Add(4 * time.Second)
 	s.player = p
 	s.loadPlaybackPrefs(p)
@@ -278,6 +288,34 @@ func (s *shell) openDirectPlayer(title, directURL, localPath string) {
 		title: title, directURL: directURL, localPath: localPath, fromTab: tabPrivate,
 		detail: catalog.Detail{Sources: []catalog.Source{{Name: "直链", Episodes: []catalog.Episode{{ID: directURL + localPath, Name: title}}}}},
 	})
+}
+
+// openMediaPlayerSelected starts playback honoring the detail
+// page's 版本/音轨/字幕 choices.
+func (s *shell) openMediaPlayerSelected(d *mediaDetailState, seriesID, title string, episodes []catalog.Episode, index int, restart bool) {
+	p := &playerState{
+		title: title, mediaSession: &d.session, mediaSeriesID: seriesID,
+		detail: catalog.Detail{Sources: []catalog.Source{{Name: d.session.Product.DisplayName(), Episodes: episodes}}},
+		epIdx:  index, epRevealed: -1, fromTab: s.tab, mediaAudioIndex: -1,
+	}
+	if d.detail != nil && d.sourceIdx >= 0 && d.sourceIdx < len(d.detail.Sources) {
+		p.mediaSourceID = d.detail.Sources[d.sourceIdx].ID
+	}
+	if d.audioPicked {
+		p.mediaAudioIndex = d.audioSel
+	}
+	p.presetSubOff = d.subOff
+	p.forceStartZero = restart
+	if d.subPicked {
+		p.presetSubPicked = true
+		p.presetSubIndex = d.subSel
+		for _, st := range detailStreams(d, "subtitle") {
+			if st.Index == d.subSel {
+				p.presetSubLang, p.presetSubTitle = st.Language, st.Title
+			}
+		}
+	}
+	s.launchPlayer(p)
 }
 
 func (s *shell) openMediaPlayer(session mediaserver.Session, seriesID, title string, episodes []catalog.Episode, index int) {
@@ -409,6 +447,10 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 			opened, savedPosition, err = s.playback.OpenMediaWithAudioAndSource(ctx, *p.mediaSession, ep.ID, p.mediaAudioIndex, p.mediaSourceID)
 			if !keepStartPosition {
 				startPosition = savedPosition
+			}
+			if p.forceStartZero {
+				startPosition = 0
+				p.forceStartZero = false
 			}
 		default:
 			opened, err = s.playback.OpenEpisode(ctx, req)

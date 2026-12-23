@@ -6,8 +6,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"strings"
 	"time"
 
@@ -38,8 +42,14 @@ type mediaDetailState struct {
 	playedBusy bool
 	playedErr  string
 
-	sourceIdx int    // media-info card source version shown
-	linkErr   string // external link open failure
+	sourceIdx   int    // media-info card source version shown
+	panel       string // expanded selector: "version"/"audio"/"subtitle"/""
+	audioSel    int    // chosen audio stream index, valid when audioPicked
+	audioPicked bool
+	subSel      int // chosen subtitle stream index, valid when subPicked
+	subPicked   bool
+	subOff      bool   // subtitles disabled from the detail page
+	linkErr     string // external link open failure
 
 	// Season picker: seasonSel is the picked season number, valid
 	// only once seasonPicked (season 0, 特别篇， is a real pick).
@@ -51,6 +61,12 @@ type mediaDetailState struct {
 	// by ProviderIds after the detail loads; empty until then, and
 	// empty for good when no source answers.
 	extRatings []mediaserver.ExternalRating
+
+	// bgR/bgG/bgB is the hero artwork's dominant color, darkened;
+	// the page background and hero gradient blend into it
+	// (SenPlayer). hasBG false keeps the app background.
+	bgR, bgG, bgB uint8
+	hasBG         bool
 
 	favBusy   bool
 	favTarget bool   // state the in-flight toggle asked for
@@ -72,6 +88,10 @@ func (s *shell) openMediaDetail(session mediaserver.Session, item mediaserver.It
 	d := &mediaDetailState{session: session, item: item}
 	s.detail = d
 	s.loadMediaDetail(d)
+	// Sample the seed art right away; the detail load re-samples
+	// its own poster. (This loader existed but was never called,
+	// so the page stayed app navy — v0.2.11 screenshot.)
+	s.loadDetailBackground(d, d.read, mediaserver.Detail{PosterURL: item.ImageURL, BackdropURL: item.BackdropURL})
 }
 
 func (s *shell) closeMediaDetail() {
@@ -202,6 +222,7 @@ func (s *shell) loadMediaDetail(d *mediaDetailState) {
 			}
 			if err == nil {
 				s.loadExternalRatings(d, read, detail.RatingIDs)
+				s.loadDetailBackground(d, read, detail)
 			}
 		})
 	})
@@ -228,6 +249,101 @@ func (s *shell) loadExternalRatings(d *mediaDetailState, read uint64, ids medias
 			d.extRatings = ratings
 		})
 	})
+}
+
+// loadDetailBackground samples the hero artwork's dominant color
+// (a small rendition) so the page background blends with the art
+// instead of sitting on the fixed app navy.
+func (s *shell) loadDetailBackground(d *mediaDetailState, read uint64, detail mediaserver.Detail) {
+	art := detail.PosterURL
+	if art == "" {
+		art = detail.BackdropURL
+	}
+	if art == "" {
+		return
+	}
+	art = strings.Replace(art, "maxHeight=1600", "maxHeight=120", 1)
+	art = strings.Replace(art, "maxWidth=1920", "maxWidth=160", 1)
+	session := d.session
+	go logging.Guard("loadDetailBackground", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		data, err := mediaserver.Artwork(ctx, session, art, 1<<20)
+		if err != nil {
+			return
+		}
+		r, g, b, ok := dominantColor(data)
+		if !ok {
+			return
+		}
+		s.update(func() {
+			if s.detail != d || d.read != read {
+				return
+			}
+			d.bgR, d.bgG, d.bgB, d.hasBG = r, g, b, true
+		})
+	})
+}
+
+// dominantColor averages an image's pixels and darkens the result
+// to page-background luminance, keeping its hue (brown art, brown
+// page). Pure, for tests.
+func dominantColor(data []byte) (uint8, uint8, uint8, bool) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	bounds := img.Bounds()
+	var sr, sg, sb, n uint64
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			r, g, b, a := img.At(x, y).RGBA()
+			if a < 0x8000 {
+				continue
+			}
+			sr += uint64(r >> 8)
+			sg += uint64(g >> 8)
+			sb += uint64(b >> 8)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, 0, 0, false
+	}
+	r, g, b := float64(sr/n), float64(sg/n), float64(sb/n)
+	// Darken to a background: cap perceived luminance, floor it so
+	// near-black art still tints the page.
+	lum := 0.299*r + 0.587*g + 0.114*b
+	if lum > 72 {
+		f := 72 / lum
+		r, g, b = r*f, g*f, b*f
+	} else if lum < 26 && lum > 0 {
+		f := 26 / lum
+		r, g, b = r*f, g*f, b*f
+	}
+	clamp := func(v float64) uint8 {
+		if v > 255 {
+			return 255
+		}
+		return uint8(v)
+	}
+	return clamp(r), clamp(g), clamp(b), true
+}
+
+// detailBG is the page background: the artwork's dominant color
+// once sampled, else the app background.
+func detailBG(d *mediaDetailState) style.Color {
+	if d.hasBG {
+		return style.RGB(d.bgR, d.bgG, d.bgB)
+	}
+	return colBG
+}
+
+func detailBGAlpha(d *mediaDetailState, a float32) style.Color {
+	if d.hasBG {
+		return style.RGBA(d.bgR, d.bgG, d.bgB, a)
+	}
+	return style.RGBA(11, 21, 48, a)
 }
 
 // detailEpisodes loads the episode list a detail page needs: a series
@@ -329,6 +445,10 @@ func selectedSeason(d *mediaDetailState, item mediaserver.Item, seasons []episod
 func overviewPrefix(d *mediaDetailState, item mediaserver.Item) string {
 	seasons := groupEpisodesBySeason(d.episodes)
 	if len(seasons) == 0 {
+		// Movie: SenPlayer prefixes "[片名] " alone.
+		if title := strings.TrimSpace(item.Name); title != "" && item.Type != "Series" && item.Type != "Season" {
+			return "[" + title + "] "
+		}
 		return ""
 	}
 	sel := selectedSeason(d, item, seasons)
@@ -361,6 +481,26 @@ func overviewPrefix(d *mediaDetailState, item mediaserver.Item) string {
 		return fmt.Sprintf("[%s · 第%d/%d季 · 第%d集] ", title, sel.season, total, episode)
 	}
 	return fmt.Sprintf("[%s · 第%d季 · 第%d集] ", title, sel.season, episode)
+}
+
+// detailOverviewText is the overview with its SenPlayer prefix,
+// unless the server text already carries one.
+func detailOverviewText(d *mediaDetailState, item mediaserver.Item) string {
+	overview := d.detail.Overview
+	if strings.HasPrefix(overview, "[") {
+		return overview
+	}
+	return overviewPrefix(d, item) + overview
+}
+
+// resumeLabel is the play button text: 继续播放 HH:MM:SS when the
+// server reports a resume point on a playable item.
+func resumeLabel(d *mediaDetailState, item mediaserver.Item) string {
+	if d.detail == nil || !item.Playable || d.detail.ResumeSeconds < 1 {
+		return ""
+	}
+	total := int(d.detail.ResumeSeconds)
+	return fmt.Sprintf("继续播放  %02d:%02d:%02d", total/3600, total%3600/60, total%60)
 }
 
 // episodeCardTitle is an episode card's heading: "E01 · 片名", the
@@ -429,14 +569,44 @@ func (s *shell) playFromDetail(d *mediaDetailState, episodeIndex int) {
 	if !ok {
 		return
 	}
-	s.openMediaPlayer(d.session, seriesID, title, episodes, index)
+	s.openMediaPlayerSelected(d, seriesID, title, episodes, index, false)
+}
+
+// playFromDetailRestart is the ↻ action: same target, from zero
+// instead of the server resume point.
+func (s *shell) playFromDetailRestart(d *mediaDetailState) {
+	episodes, index, title, seriesID, ok := detailPlayTarget(d)
+	if !ok {
+		return
+	}
+	s.openMediaPlayerSelected(d, seriesID, title, episodes, index, true)
+}
+
+// sourceMediaInfo summarizes one media source version for the
+// meta line, from its own streams.
+func sourceMediaInfo(src mediaserver.MediaSourceInfo) mediaserver.MediaInfo {
+	info := mediaserver.MediaInfo{SizeBytes: src.SizeBytes, Container: src.Container}
+	for _, st := range src.Streams {
+		if st.Kind == "video" && info.VideoCodec == "" {
+			info.Width, info.Height = st.Width, st.Height
+			info.VideoCodec = st.Codec
+			info.FrameRate = st.FrameRate
+			if st.VideoRange != "" && st.VideoRange != "SDR" {
+				info.HDR = st.VideoRange
+			}
+		}
+		if st.Kind == "audio" && info.AudioCodec == "" {
+			info.AudioCodec = st.Codec
+		}
+	}
+	return info
 }
 
 // detailMetaParts is the centered meta line under the rating, in
 // SenPlayer order: runtime, premiere date, resolution, HDR, frame
 // rate, file size. Parts the server did not provide are skipped —
 // nothing is invented.
-func detailMetaParts(item mediaserver.Item, detail *mediaserver.Detail) []string {
+func detailMetaParts(item mediaserver.Item, detail *mediaserver.Detail, sourceIdx int) []string {
 	var parts []string
 	if detail == nil {
 		if item.Year != "" {
@@ -452,17 +622,22 @@ func detailMetaParts(item mediaserver.Item, detail *mediaserver.Detail) []string
 	} else if item.Year != "" {
 		parts = append(parts, item.Year)
 	}
-	if label := resolutionLabel(detail.Media.Width, detail.Media.Height); label != "" {
+	// Specs follow the selected version, not always the first file.
+	media := detail.Media
+	if sourceIdx >= 0 && sourceIdx < len(detail.Sources) {
+		media = sourceMediaInfo(detail.Sources[sourceIdx])
+	}
+	if label := resolutionLabel(media.Width, media.Height); label != "" {
 		parts = append(parts, label)
 	}
-	if detail.Media.HDR != "" {
-		parts = append(parts, detail.Media.HDR)
+	if media.HDR != "" {
+		parts = append(parts, media.HDR)
 	}
-	if detail.Media.FrameRate > 0 {
-		parts = append(parts, frameRateText(detail.Media.FrameRate))
+	if media.FrameRate > 0 {
+		parts = append(parts, frameRateText(media.FrameRate))
 	}
-	if detail.Media.SizeBytes > 0 {
-		parts = append(parts, fileSizeText(detail.Media.SizeBytes))
+	if media.SizeBytes > 0 {
+		parts = append(parts, fileSizeText(media.SizeBytes))
 	}
 	return parts
 }
@@ -544,20 +719,16 @@ func personTypeLabel(kind string) string {
 	return kind
 }
 
-// detailHeroGradient fades the backdrop into the page background.
-var detailHeroGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-	{At: 0.42, Color: style.RGBA(11, 21, 48, 0)},
-	{At: 0.78, Color: style.RGBA(11, 21, 48, 0.72)},
-	{At: 1, Color: colBG},
-}}
-
-// detailTopScrim is near-opaque through the floating-button band,
-// then fades out below it.
-var detailTopScrim = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-	{At: 0, Color: style.RGBA(11, 21, 48, 0.94)},
-	{At: 0.7, Color: style.RGBA(11, 21, 48, 0.94)},
-	{At: 1, Color: style.RGBA(11, 21, 48, 0)},
-}}
+// detailHeroGradient fades the artwork into the page background
+// color (the art's own dominant color), no hard bottom edge.
+func detailHeroGradient(d *mediaDetailState) ui.LinearGradient {
+	return ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+		{At: 0.42, Color: detailBGAlpha(d, 0)},
+		{At: 0.68, Color: detailBGAlpha(d, 0.55)},
+		{At: 0.88, Color: detailBGAlpha(d, 0.92)},
+		{At: 1, Color: detailBG(d)},
+	}}
+}
 
 func (s *shell) mediaDetailView() {
 	d := s.detail
@@ -569,9 +740,10 @@ func (s *shell) mediaDetailView() {
 	}
 	// The backdrop bleeds to the physical edges (the shell drops its
 	// safe-area padding for this page); controls inset themselves.
-	ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+	ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0),
+		style.Background(detailBG(d))).Children(func() {
 		pageScroll().TrackScroll(keepScroll(&d.scroll)).Children(func() {
-			ui.Column().Style(style.Width(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Background(detailBG(d))).Children(func() {
 				s.detailHero(d, item, insets)
 				ui.Column().Style(style.Width(style.Fill),
 					style.Padding(4, 16+insets.Right, 32+insets.Bottom, 16+insets.Left),
@@ -580,11 +752,8 @@ func (s *shell) mediaDetailView() {
 				})
 			})
 		})
-		// Scrim behind the floating buttons: scrolled content
-		// (rating, genres, the white play pill) passes under it
-		// instead of colliding with the buttons and status bar.
-		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0),
-			style.Top(0), style.Height(insets.Top+78), ui.GradientFill(detailTopScrim)).PassThrough(true)
+		// No top scrim: the hero art bleeds under the status bar
+		// (SenPlayer); the glass circle buttons stay readable.
 		back := circleButton("‹", "返回")
 		back.Style(style.Position(style.Absolute), style.Left(14+insets.Left), style.Top(insets.Top+10))
 		back.OnClick(s.action(s.closeMediaDetail))
@@ -596,6 +765,9 @@ func (s *shell) mediaDetailView() {
 		})
 		if d.moreOpen {
 			s.detailMoreMenu(d, insets)
+		}
+		if d.panel != "" {
+			s.detailSelectorOverlay(d, insets)
 		}
 	})
 }
@@ -638,9 +810,21 @@ func (s *shell) detailMoreMenu(d *mediaDetailState, insets ui.Insets) {
 }
 
 func (s *shell) detailHero(d *mediaDetailState, item mediaserver.Item, insets ui.Insets) {
+	// SenPlayer's detail hero is the portrait poster, full-bleed;
+	// a landscape backdrop in a tall hero crops the subject out.
 	backdrop := ""
 	if d.detail != nil {
+		backdrop = d.detail.PosterURL
+	}
+	if backdrop == "" && item.ImageURL != "" {
+		backdrop = strings.Replace(strings.Replace(item.ImageURL,
+			"maxHeight=480", "maxHeight=1600", 1), "quality=80", "quality=90", 1)
+	}
+	if backdrop == "" && d.detail != nil {
 		backdrop = d.detail.BackdropURL
+	}
+	if backdrop == "" {
+		backdrop = item.BackdropURL
 	}
 	if backdrop == "" {
 		// No backdrop: title block under the floating buttons.
@@ -650,24 +834,71 @@ func (s *shell) detailHero(d *mediaDetailState, item mediaserver.Item, insets ui
 		})
 		return
 	}
-	hero := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(0.86),
-		style.Background(colPlaceholder), style.Overflow(style.Clip))
+	hero := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(0.92),
+		style.Background(detailBG(d)), style.Overflow(style.Clip))
 	hero.Children(func() {
-		mediaArtwork(d.session, backdrop, 1280).Style(
-			style.Position(style.Absolute), style.Left(0), style.Right(0),
-			style.Top(0), style.Bottom(0), style.Width(style.Fill), style.Height(style.Fill))
-		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0),
-			style.Top(0), style.Bottom(0), ui.GradientFill(detailHeroGradient)).PassThrough(true)
-		ui.Column().Style(style.Position(style.Absolute), style.Left(24), style.Right(24),
-			style.Bottom(10), style.Align(style.Center), style.Gap(6)).Children(func() {
-			s.detailTitle(d, item)
+		// Parallax (SenPlayer feel): the backdrop drifts down at a
+		// third of the scroll speed and zooms on overscroll pull,
+		// while the title fades as content covers it. Only this
+		// Dynamic rebuilds per scroll frame.
+		ui.Dynamic(func() {
+			y := float32(0)
+			if d.scroll != nil {
+				y = d.scroll.Y()
+			}
+			shift := y * 0.35
+			if shift > 150 {
+				shift = 150
+			}
+			scale := float32(1.08)
+			if y < 0 {
+				scale = 1.08 + (-y)/500
+				if scale > 1.3 {
+					scale = 1.3
+				}
+				shift = 0
+			}
+			fade := 1 - y/240
+			if fade < 0 {
+				fade = 0
+			}
+			if fade > 1 {
+				fade = 1
+			}
+			// Full-bleed: insets pin all four edges. Negative
+			// insets plus Fill size left a margin on the right
+			// and a hard strip under the art. Parallax overscan
+			// comes from the scale instead.
+			mediaArtwork(d.session, backdrop, 1920).ObjectPosition(0.5, 0.3).Style(
+				style.Position(style.Absolute), style.Left(0), style.Right(0),
+				style.Top(0), style.Bottom(0), style.Width(style.Fill), style.Height(style.Fill),
+				style.Translate(0, shift), style.Scale(scale))
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0),
+				style.Top(0), style.Bottom(0), ui.GradientFill(detailHeroGradient(d))).PassThrough(true)
+			ui.Column().Style(style.Position(style.Absolute), style.Left(24), style.Right(24),
+				style.Bottom(10), style.Align(style.Center), style.Gap(6),
+				style.Translate(0, shift*0.45), style.Opacity(fade)).Children(func() {
+				s.detailTitle(d, item)
+			})
 		})
 	})
 }
 
 func (s *shell) detailTitle(d *mediaDetailState, item mediaserver.Item) {
-	ui.Text(item.Name).Style(style.FontSize(27), style.FontWeight(style.Bold),
-		style.TextColor(colText), style.TextAlign(style.Center))
+	// Short titles spread wide over the art, SenPlayer style.
+	spacing := float32(0)
+	switch n := len([]rune(item.Name)); {
+	case n <= 4:
+		spacing = 30
+	case n <= 6:
+		spacing = 18
+	case n <= 10:
+		spacing = 6
+	}
+	ui.Text(item.Name).Style(style.FontSize(30), style.FontWeight(style.Bold),
+		style.LetterSpacing(spacing),
+		style.TextColor(style.RGB(140, 200, 255)), style.TextAlign(style.Center),
+		ui.TextShadow(0, 0, 18, style.RGBA(90, 170, 255, 0.85)))
 	if item.Type == "Episode" && item.SeriesName != "" {
 		episode := item.SeriesName
 		if item.IndexNumber > 0 {
@@ -698,9 +929,13 @@ func (s *shell) detailBody(d *mediaDetailState, item mediaserver.Item) {
 			}
 		})
 	}
-	if parts := detailMetaParts(item, d.detail); len(parts) > 0 {
-		ui.Text(strings.Join(parts, "  ")).Style(style.FontSize(14), style.TextColor(colText),
+	if parts := detailMetaParts(item, d.detail, d.sourceIdx); len(parts) > 0 {
+		meta := ui.Text(strings.Join(parts, "  ")).Style(style.FontSize(14), style.TextColor(colText),
 			style.TextAlign(style.Center), style.Width(style.Fill))
+		if d.detail != nil && len(d.detail.Sources) > 1 {
+			// Spec line doubles as the version picker (SenPlayer).
+			meta.Role(ui.RoleButton).Label("选择版本").OnClick(s.action(func() { s.toggleDetailPanel(d, "version") }))
+		}
 	}
 	if d.detail != nil && len(d.detail.Genres) > 0 {
 		// Genres underlined one by one, SenPlayer style.
@@ -718,17 +953,21 @@ func (s *shell) detailBody(d *mediaDetailState, item mediaserver.Item) {
 
 	_, _, _, _, canPlay := detailPlayTarget(d)
 	label := "播放"
+	if resume := resumeLabel(d, item); resume != "" && canPlay {
+		label = resume
+	}
 	switch {
 	case d.busy && !canPlay:
 		label = "正在加载…"
-	case !item.Playable && canPlay:
+	case !item.Playable && canPlay && label == "播放":
 		label = "播放第1集"
 	case !canPlay:
 		label = "暂无可播放的剧集"
 	}
 	play := ui.Row().Style(style.Margin(2, 10, 0, 10), style.Height(54),
 		style.Justify(style.Center), style.Align(style.Center), style.Gap(10),
-		style.Background(style.RGB(255, 255, 255)), style.Radius(999))
+		style.Background(style.RGB(255, 255, 255)), style.Radius(999),
+		style.Shadow(style.BoxShadow{Y: 10, Blur: 28, Color: style.RGBA(0, 0, 0, 0.45)}))
 	play.Children(func() {
 		iconFill(20, style.RGB(10, 10, 14), iconPlay)
 		ui.Text(label).Style(style.FontSize(17), style.FontWeight(style.Bold), style.TextColor(style.RGB(10, 10, 14)))
@@ -737,12 +976,31 @@ func (s *shell) detailBody(d *mediaDetailState, item mediaserver.Item) {
 		s.playFromDetail(d, -1)
 	}))
 
-	if d.session.Product != mediaserver.ProductPlex {
-		ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Gap(44)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Gap(34)).Children(func() {
+		if resumeLabel(d, item) != "" && canPlay {
+			iconAction("↻", "从头播放", false, false).OnClick(s.action(func() { s.playFromDetailRestart(d) }))
+		}
+		if d.session.Product != mediaserver.ProductPlex {
 			s.playedIconButton(d)
 			s.favoriteIconButton(d)
-		})
-	}
+		}
+		if d.detail != nil && len(d.detail.Sources) > 1 {
+			iconAction("▣", "版本", d.panel == "version", false).OnClick(s.action(func() { s.toggleDetailPanel(d, "version") }))
+		}
+		if len(detailStreams(d, "audio")) > 0 {
+			iconAction("♪", "音轨", d.panel == "audio", false).OnClick(s.action(func() { s.toggleDetailPanel(d, "audio") }))
+		}
+		if len(detailStreams(d, "subtitle")) > 0 {
+			iconAction("☰", "字幕", d.panel == "subtitle", false).OnClick(s.action(func() { s.toggleDetailPanel(d, "subtitle") }))
+		}
+		if link, ok := detailCommentLink(d); ok {
+			iconAction("💬", "评论", false, false).OnClick(s.action(func() {
+				if err := mygo.Shell.OpenExternal(link.URL); err != nil {
+					d.linkErr = "无法打开评论，请稍后再试"
+				}
+			}))
+		}
+	})
 	if d.favErr != "" {
 		ui.Text(d.favErr).Style(style.FontSize(13), style.TextColor(colAccentLt), style.TextAlign(style.Center), style.Width(style.Fill))
 	}
@@ -761,7 +1019,7 @@ func (s *shell) detailBody(d *mediaDetailState, item mediaserver.Item) {
 
 	switch {
 	case d.detail != nil && d.detail.Overview != "":
-		ui.Text(overviewPrefix(d, item)+d.detail.Overview).Style(style.FontSize(15), style.TextColor(colText), style.FixedLineHeight(23))
+		ui.Text(detailOverviewText(d, item)).Style(style.FontSize(15), style.TextColor(colText), style.FixedLineHeight(23))
 	case d.busy:
 		ui.Text("正在加载详情…").Style(style.FontSize(14), style.TextColor(colMuted))
 	case d.err == "":
@@ -786,6 +1044,127 @@ func (s *shell) detailBody(d *mediaDetailState, item mediaserver.Item) {
 	if d.detail != nil && len(d.detail.Sources) > 0 {
 		s.detailMediaInfo(d)
 	}
+}
+
+func (s *shell) toggleDetailPanel(d *mediaDetailState, panel string) {
+	if d.panel == panel {
+		d.panel = ""
+	} else {
+		d.panel = panel
+	}
+}
+
+// detailStreams lists the selected source's streams of one kind.
+func detailStreams(d *mediaDetailState, kind string) []mediaserver.StreamInfo {
+	if d.detail == nil || len(d.detail.Sources) == 0 {
+		return nil
+	}
+	idx := d.sourceIdx
+	if idx < 0 || idx >= len(d.detail.Sources) {
+		idx = 0
+	}
+	var out []mediaserver.StreamInfo
+	for _, st := range d.detail.Sources[idx].Streams {
+		if st.Kind == kind {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// detailCommentLink is the Douban link, where reviews live; no
+// compliant comments API exists, so absent a link there is no
+// 评论 button rather than a fabricated one.
+func detailCommentLink(d *mediaDetailState) (mediaserver.ExternalLink, bool) {
+	if d.detail == nil {
+		return mediaserver.ExternalLink{}, false
+	}
+	for _, link := range d.detail.Links {
+		if link.Name == "豆瓣" {
+			return link, true
+		}
+	}
+	return mediaserver.ExternalLink{}, false
+}
+
+func streamLabel(st mediaserver.StreamInfo) string {
+	parts := []string{}
+	for _, v := range []string{st.Title, st.Language, st.Codec, st.ChannelLayout} {
+		if strings.TrimSpace(v) != "" {
+			parts = append(parts, v)
+		}
+	}
+	if len(parts) == 0 {
+		return "轨道"
+	}
+	return strings.Join(parts, " · ")
+}
+
+// detailSelectorOverlay is the 版本/音轨/字幕 picker as a floating
+// bottom sheet over a mask; in-flow it overlapped the overview and
+// cast text. Choices apply when playback starts from this page.
+func (s *shell) detailSelectorOverlay(d *mediaDetailState, insets ui.Insets) {
+	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0),
+		style.Top(0), style.Bottom(0), style.Background(style.RGBA(0, 0, 0, 0.55))).
+		Role(ui.RoleButton).Label("关闭选择").OnClick(s.action(func() { d.panel = "" }))
+	title := map[string]string{"version": "选择版本", "audio": "选择音轨", "subtitle": "选择字幕"}[d.panel]
+	row := func(label string, selected bool, pick func()) {
+		fg := colText
+		if selected {
+			fg = colAccent
+		}
+		ui.Text(label).Style(style.FontSize(14), style.TextColor(fg),
+			style.Padding(8, 4), style.Width(style.Fill)).
+			Role(ui.RoleButton).Label(label).Checked(selected).
+			OnClick(s.action(pick))
+	}
+	ui.Column().Style(style.Position(style.Absolute),
+		style.Left(12+insets.Left), style.Right(12+insets.Right),
+		style.Bottom(16+insets.Bottom), style.Gap(2),
+		style.Padding(14, 18), style.Radius(22),
+		style.Background(style.RGB(26, 28, 38)),
+		style.BorderWidth(1), style.BorderColor(colGlassBorder),
+		style.Shadow(style.BoxShadow{Y: 12, Blur: 32, Color: style.RGBA(0, 0, 0, 0.5)})).Children(func() {
+		ui.Text(title).Style(style.FontSize(16), style.FontWeight(style.Bold),
+			style.TextColor(colText), style.Padding(2, 4))
+		switch d.panel {
+		case "version":
+			for i, src := range d.detail.Sources {
+				i := i
+				label := mediaSourceLabel(src, i)
+				if src.Container != "" {
+					label += " · " + src.Container
+				}
+				if src.SizeBytes > 0 {
+					label += " · " + fileSizeText(src.SizeBytes)
+				}
+				row(label, i == d.sourceIdx, func() {
+					d.sourceIdx = i
+					d.audioPicked, d.subPicked, d.subOff = false, false, false
+					d.panel = ""
+				})
+			}
+		case "audio":
+			for _, st := range detailStreams(d, "audio") {
+				st := st
+				sel := (d.audioPicked && d.audioSel == st.Index) || (!d.audioPicked && st.Default)
+				row("♪  "+streamLabel(st), sel, func() {
+					d.audioSel, d.audioPicked, d.panel = st.Index, true, ""
+				})
+			}
+		case "subtitle":
+			row("禁用字幕", d.subOff, func() {
+				d.subOff, d.subPicked, d.panel = true, false, ""
+			})
+			for _, st := range detailStreams(d, "subtitle") {
+				st := st
+				sel := !d.subOff && ((d.subPicked && d.subSel == st.Index) || (!d.subPicked && st.Default))
+				row("☰  "+streamLabel(st), sel, func() {
+					d.subSel, d.subPicked, d.subOff, d.panel = st.Index, true, false, ""
+				})
+			}
+		}
+	})
 }
 
 // ratingBadge is one labeled score in the ratings row.
@@ -820,8 +1199,9 @@ func (s *shell) detailRatingsRow(d *mediaDetailState) {
 	if len(badges) == 0 {
 		return
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(14),
-		style.Align(style.Center)).Children(func() {
+	row := ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX),
+		style.Width(style.Fill), style.Gap(12), style.Align(style.Center))
+	row.Scrollbars(false).Children(func() {
 		for _, badge := range badges {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				ui.Text(badge.label).Style(style.FontSize(11), style.FontWeight(style.Bold),
@@ -1062,10 +1442,11 @@ func iconAction(glyph, label string, on, disabled bool) ui.Element {
 	if on {
 		fg = colAccent
 	}
-	col := ui.Column().Style(style.Align(style.Center), style.Gap(3), style.NoShrink(true))
+	// Pure icon, no caption (SenPlayer); label stays as the
+	// accessibility name.
+	col := ui.Column().Style(style.Align(style.Center), style.NoShrink(true))
 	col.Children(func() {
-		ui.Text(glyph).Style(style.FontSize(27), style.TextColor(fg), style.TextAlign(style.Center), style.Width(44), style.Height(34))
-		ui.Text(label).Style(style.FontSize(11), style.TextColor(colFaint), style.TextAlign(style.Center))
+		ui.Text(glyph).Style(style.FontSize(28), style.TextColor(fg), style.TextAlign(style.Center), style.Width(44), style.Height(38))
 	})
 	return col.Role(ui.RoleButton).Label(label).Checked(on).Disabled(disabled)
 }

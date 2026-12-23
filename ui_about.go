@@ -6,7 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const projectURL = "https://github.com/arixbit/xiaomu-mobile"
+const projectURL = "https://github.com/xu619231923-hash/nanplayer"
 
 func (s *shell) aboutPage() {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -33,7 +33,7 @@ func (s *shell) aboutPage() {
 				})
 				ui.Text("反馈时请注明版本和机型，隐去账号和密码。").
 					Style(style.FontSize(12), style.TextColor(colMuted), style.FixedLineHeight(19), style.Padding(10, 22))
-				ui.Text("© ArixBit  ·  MIT License").Style(style.Padding(24, 0, 0, 0), style.FontSize(12), style.TextColor(colMuted), style.TextAlign(style.Center))
+				ui.Text("© xu619231923-hash  ·  MIT License").Style(style.Padding(24, 0, 0, 0), style.FontSize(12), style.TextColor(colMuted), style.TextAlign(style.Center))
 			})
 		})
 	})

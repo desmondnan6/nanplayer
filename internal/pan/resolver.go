@@ -122,6 +122,18 @@ launch:
 }
 
 func resolvePlaybackItem(ctx context.Context, item FileItem) (catalog.Playback, error) {
+	if item.Own {
+		switch item.Provider {
+		case ProviderQuark, ProviderUC:
+			return sharedQuarkClient(item.Provider).ResolveSavedFile(ctx, item.FileID, item.Name, item.Size)
+		case ProviderAli:
+			return sharedAliClient().resolveOwnFile(ctx, item)
+		case ProviderBaidu:
+			return sharedBaiduClient().resolveOwnFile(ctx, item)
+		default:
+			return catalog.Playback{}, fmt.Errorf("暂不支持浏览%s", item.Provider.Label())
+		}
+	}
 	switch item.Provider {
 	case ProviderQuark, ProviderUC:
 		return sharedQuarkClient(item.Provider).ResolvePlayback(ctx, item)
@@ -137,6 +149,9 @@ func resolvePlaybackItem(ctx context.Context, item FileItem) (catalog.Playback, 
 // ResolveEpisode resolves a pan:// episode ID or direct share URL into playback streams.
 func ResolveEpisode(ctx context.Context, episodeID string) (catalog.Playback, error) {
 	if item, ok := DecodeEpisodeID(episodeID); ok {
+		if item.Own {
+			return resolvePlaybackItem(ctx, item)
+		}
 		if item.Provider == ProviderQuark {
 			client := sharedQuarkClient(item.Provider)
 			file, err := client.selectedFile(ctx, item)

@@ -30,8 +30,6 @@ var errNotAPK = errors.New("update download: not an apk")
 
 var errUpdateUnavailable = errors.New("update download: asset unavailable")
 
-const cnbDownload = "https://cnb.cool/arixbit/xiaomu-releases/-/releases/download/mobile-v"
-
 func installerVersion(rawURL, prefix, suffix string) string {
 	tail, ok := strings.CutPrefix(rawURL, prefix)
 	v, name, found := strings.Cut(tail, "/")
@@ -133,11 +131,7 @@ func releaseRedirect(v string) func(*http.Request, []*http.Request) error {
 		switch from {
 		case primaryOrigin + mobilePath + file, backupOrigin + mobilePath + file:
 			location := req.Response.Header.Get("Location")
-			if location == cnbDownload+file || location == githubDownload+file {
-				return nil
-			}
-		case cnbDownload + file:
-			if u.Host == "asset.cnb.cool" {
+			if location == githubDownload+file {
 				return nil
 			}
 		case githubDownload + file:

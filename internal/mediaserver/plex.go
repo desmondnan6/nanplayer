@@ -116,7 +116,8 @@ type plexMetadata struct {
 	Summary              string      `json:"summary"`
 	Rating               float64     `json:"rating"`
 	AudienceRating       float64     `json:"audienceRating"`
-	Duration             int64       `json:"duration"` // milliseconds
+	Duration             int64       `json:"duration"`   // milliseconds
+	ViewOffset           int64       `json:"viewOffset"` // resume point, milliseconds
 	Genre                []plexTag   `json:"Genre"`
 	Director             []plexTag   `json:"Director"`
 	Role                 []plexTag   `json:"Role"`
@@ -460,7 +461,7 @@ func plexItemDetail(ctx context.Context, s Session, itemID string) (Detail, erro
 	if !ok {
 		return Detail{}, ErrNotVideo
 	}
-	d := Detail{Item: item, Overview: strings.TrimSpace(m.Summary), Rating: m.Rating}
+	d := Detail{Item: item, Overview: strings.TrimSpace(m.Summary), Rating: m.Rating, ResumeSeconds: float64(m.ViewOffset) / 1000}
 	if d.Rating == 0 {
 		d.Rating = m.AudienceRating
 	}

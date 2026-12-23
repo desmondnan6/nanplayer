@@ -63,6 +63,7 @@ type shell struct {
 	scan      *scanState
 	media     *mediaState
 	files     *fileState
+	panBrowse *panBrowseState
 
 	// insets is the safe area without Bottom, refreshed each page
 	// build. Builders must use it instead of SafeArea().Get(): Get
@@ -191,6 +192,9 @@ func (s *shell) view() {
 	if !s.serversRead && s.svc != nil {
 		s.serversRead = true
 		s.loadMediaServers(&s.private)
+		// Silent update check at startup; a new version shows on
+		// the 设置 → 检查更新 row, no popup interrupting playback.
+		s.startUpdateCheck(false)
 	}
 	theme := appTheme()
 	ui.Effect(func() { c.SetTheme(theme.WithPreferences(c.Preferences())) })
@@ -299,6 +303,10 @@ func (s *shell) page() {
 			s.fileBrowseView()
 			return
 		}
+		if s.panBrowse != nil {
+			s.panBrowseView()
+			return
+		}
 		ui.Box().Key(s.tab).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
 			switch s.tab {
 			case tabPrivate:
@@ -330,7 +338,7 @@ func (s *shell) tabBar() {
 	if bottom > 120 { // keyboard up
 		return
 	}
-	if s.detail != nil || s.favorites != nil || s.media != nil || (s.files != nil && (s.files.sheet || s.files.browsing)) || (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.settings.aboutOpen)) ||
+	if s.detail != nil || s.favorites != nil || s.media != nil || s.panBrowse != nil || (s.files != nil && (s.files.sheet || s.files.browsing)) || (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.settings.aboutOpen)) ||
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
@@ -453,6 +461,8 @@ func (s *shell) goBack() {
 		s.closeFavorites()
 	case s.media != nil:
 		s.mediaBack()
+	case s.panBrowse != nil:
+		s.panBrowseBack()
 	case s.files != nil && (s.files.sheet || s.files.browsing):
 		s.fileBack()
 	case s.scan != nil:

@@ -149,6 +149,21 @@ func (s *shell) libraryCards(m *mediaState) []libraryCard {
 			}
 		}
 	}
+	if s.svc != nil {
+		for _, state := range s.svc.PanProviders() {
+			if !state.LoggedIn {
+				continue
+			}
+			state := state
+			cards = append(cards, libraryCard{
+				key: "pan-" + string(state.Provider), name: state.Label,
+				icon: iconCloud, iconCol: style.RGB(110, 200, 255),
+				bg:    style.RGBA(110, 200, 255, 0.10),
+				line1: "网盘", line2L: "已授权", line2R: "未观看",
+				onClick: func() { s.openPanBrowse(state.Provider, state.Label) },
+			})
+		}
+	}
 	if s.files != nil {
 		for _, row := range s.files.servers {
 			row := row
@@ -184,7 +199,7 @@ func (s *shell) libraryCardView(m *mediaState, card libraryCard) {
 	if card.current {
 		bg = colAccentSft
 	}
-	el := ui.Box().Key(card.key).Style(style.Height(136), style.Radius(20),
+	el := ui.Box().Key(card.key).Style(style.Height(104), style.Radius(20),
 		style.Background(bg), style.BorderWidth(1), style.BorderColor(colLine),
 		style.Overflow(style.Clip)).Role(ui.RoleButton).Label(card.name).Checked(card.current)
 	el.OnPointer(func(ev ui.PointerEvent) {
@@ -214,18 +229,18 @@ func (s *shell) libraryCardView(m *mediaState, card libraryCard) {
 		}
 	}))
 	el.Children(func() {
-		ui.Column().Style(style.Position(style.Absolute), style.Left(14), style.Right(14),
-			style.Top(13), style.Bottom(12)).Children(func() {
+		ui.Column().Style(style.Position(style.Absolute), style.Left(12), style.Right(12),
+			style.Top(10), style.Bottom(9)).Children(func() {
 			ui.Row().Style(style.Align(style.Start), style.Gap(6)).Children(func() {
 				ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(5), style.Align(style.Center)).Children(func() {
-					ui.Text(card.name).Style(style.FontSize(16), style.FontWeight(style.Bold),
+					ui.Text(card.name).Style(style.FontSize(15), style.FontWeight(style.Bold),
 						style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))
 					if card.current {
 						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(999),
 							style.Background(colOK), style.NoShrink(true))
 					}
 				})
-				iconBox(30, card.iconCol, card.icon)
+				iconBox(24, card.iconCol, card.icon)
 			})
 			ui.Box().Style(style.Grow(1), style.Basis(0))
 			if card.current {

@@ -201,7 +201,7 @@ func (s *shell) privateLibrary() {
 	top := s.insets.Top
 	ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 		ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
-			ui.Column().Style(style.Padding(top+10, 16, 24, 16), style.Gap(14)).Children(func() {
+			ui.Column().Style(style.Padding(top+10, 14, 24, 14), style.Gap(10)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 					ui.Text("资源库").Style(style.FontSize(26), style.FontWeight(style.Bold),
 						style.TextColor(colText), style.Grow(1), style.Basis(0))
@@ -222,7 +222,7 @@ func (s *shell) privateLibrary() {
 					ui.Text(m.err).Style(style.FontSize(13), style.TextColor(colAccentLt))
 				}
 				for i := 0; i < len(cards); i += 2 {
-					ui.Row().Style(style.Gap(12)).Children(func() {
+					ui.Row().Style(style.Gap(10)).Children(func() {
 						for _, card := range cards[i:min(i+2, len(cards))] {
 							ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() {
 								s.libraryCardView(m, card)

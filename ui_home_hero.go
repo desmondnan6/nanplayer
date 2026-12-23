@@ -56,7 +56,7 @@ func homeHeroItems(libs []homeLibrary) []mediaserver.Item {
 	// Stable partition: items with a backdrop lead, order otherwise kept.
 	var withArt, without []mediaserver.Item
 	for _, item := range out {
-		if item.BackdropURL != "" || item.ThumbURL != "" {
+		if item.ImageURL != "" || item.BackdropURL != "" || item.ThumbURL != "" {
 			withArt = append(withArt, item)
 		} else {
 			without = append(without, item)
@@ -74,9 +74,6 @@ func heroTitle(item mediaserver.Item) string {
 
 func heroMetaLine(item mediaserver.Item) string {
 	var parts []string
-	if item.Rating > 0 {
-		parts = append(parts, fmt.Sprintf("★ %.1f", item.Rating))
-	}
 	if item.Year != "" {
 		parts = append(parts, item.Year)
 	}
@@ -117,19 +114,21 @@ func (s *shell) homeHero(insets ui.Insets) {
 	}
 	items := homeHeroItems(s.home.mediaLibs)
 	hero := ui.Box().Style(style.Width(style.Fill), style.Height(height),
-		style.Background(colPlaceholder), style.Overflow(style.Clip), style.NoShrink(true))
+		style.Background(colBG), style.Overflow(style.Clip), style.NoShrink(true))
 	if len(items) > 0 {
 		index := s.home.heroIndex % len(items)
 		if index < 0 {
 			index += len(items)
 		}
 		item := items[index]
-		art := item.BackdropURL
+		// SenPlayer hero uses the portrait poster full-screen;
+		// landscape backdrops crop/blur badly at this height.
+		art := item.ImageURL
 		if art == "" {
-			art = item.ThumbURL
+			art = item.BackdropURL
 		}
 		if art == "" {
-			art = item.ImageURL
+			art = item.ThumbURL
 		}
 		hero.Role(ui.RoleButton).Label(heroTitle(item))
 		hero.OnPointer(func(ev ui.PointerEvent) {
@@ -156,7 +155,7 @@ func (s *shell) homeHero(insets ui.Insets) {
 		}))
 		hero.Children(func() {
 			if art != "" {
-				mediaArtwork(s.home.mediaSession, art, 1280).Style(
+				mediaArtwork(s.home.mediaSession, strings.Replace(strings.Replace(art, "maxHeight=480", "maxHeight=1600", 1), "quality=80", "quality=90", 1), 1600).Style(
 					style.Position(style.Absolute), style.Left(0), style.Right(0),
 					style.Top(0), style.Bottom(0), style.Width(style.Fill), style.Height(style.Fill))
 			}
@@ -176,10 +175,27 @@ func (s *shell) homeHero(insets ui.Insets) {
 					ui.Text(overview).Style(style.FontSize(13.5), style.TextColor(colMuted),
 						style.TextAlign(style.Center), style.MaxLines(2), style.Width(style.Fill))
 				}
-				if item.CriticRating > 0 {
-					ui.Text(fmt.Sprintf("影评人 %.0f%%", item.CriticRating)).Style(
-						style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(colGold),
-						style.TextAlign(style.Center))
+				if item.Rating > 0 || item.CriticRating > 0 {
+					ui.Row().Style(style.Gap(14), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						if item.Rating > 0 {
+							ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+								ui.Text("社区").Style(style.FontSize(11), style.FontWeight(style.Bold),
+									style.TextColor(colText), style.Padding(3, 7),
+									style.Background(style.RGBA(255, 255, 255, 0.16)), style.Radius(5))
+								ui.Text(fmt.Sprintf("★ %.1f", item.Rating)).Style(style.FontSize(14),
+									style.FontWeight(style.Bold), style.TextColor(colGold))
+							})
+						}
+						if item.CriticRating > 0 {
+							ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+								ui.Text("影评人").Style(style.FontSize(11), style.FontWeight(style.Bold),
+									style.TextColor(colText), style.Padding(3, 7),
+									style.Background(style.RGBA(255, 255, 255, 0.16)), style.Radius(5))
+								ui.Text(fmt.Sprintf("%.0f%%", item.CriticRating)).Style(style.FontSize(14),
+									style.FontWeight(style.Bold), style.TextColor(colGold))
+							})
+						}
+					})
 				}
 				if len(items) > 1 {
 					ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Padding(4, 0, 0, 0)).Children(func() {

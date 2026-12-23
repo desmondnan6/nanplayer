@@ -221,10 +221,11 @@ type Detail struct {
 	Genres         []string
 	People         []Person
 	RuntimeMinutes int
-	IsFavorite     bool   // UserData.IsFavorite for the signed-in user
-	Played         bool   // UserData.Played for the signed-in user
-	PosterURL      string // primary image, larger than Item.ImageURL
-	BackdropURL    string // first backdrop image, or "" when none
+	IsFavorite     bool    // UserData.IsFavorite for the signed-in user
+	Played         bool    // UserData.Played for the signed-in user
+	ResumeSeconds  float64 // UserData.PlaybackPositionTicks in seconds, 0 when none
+	PosterURL      string  // primary image, larger than Item.ImageURL
+	BackdropURL    string  // first backdrop image, or "" when none
 	BackdropURLs   []string
 	Media          MediaInfo
 	// Links are external-site links built from the item's
@@ -235,6 +236,9 @@ type Detail struct {
 	// for the detail page's media-info cards. Series/season items
 	// usually have none; their episodes do.
 	Sources []MediaSourceInfo
+	// TrailerURL is the first remote trailer (usually YouTube)
+	// the server reported, or "" when none.
+	TrailerURL string
 }
 
 // ExternalLink is one external-site link for a detail page.
@@ -257,6 +261,7 @@ type MediaSourceInfo struct {
 // reported it (MediaStreams). Zero fields mean the server did not
 // say; the UI skips them instead of inventing values.
 type StreamInfo struct {
+	Index    int    // server stream index
 	Kind     string // "video", "audio", or "subtitle"
 	Title    string
 	Language string
@@ -976,7 +981,7 @@ func ItemDetail(ctx context.Context, s Session, itemID string) (Detail, error) {
 		return Detail{}, ErrNotVideo
 	}
 	q := url.Values{
-		"Fields":           {"Overview,People,CommunityRating,CriticRating,OfficialRating,ProductionYear,Genres,RunTimeTicks,ChildCount,MediaSources,PremiereDate,ProviderIds"},
+		"Fields":           {"Overview,People,CommunityRating,CriticRating,OfficialRating,ProductionYear,Genres,RunTimeTicks,ChildCount,MediaSources,PremiereDate,ProviderIds,RemoteTrailers"},
 		"EnableImageTypes": {"Primary,Thumb,Backdrop"},
 		"ImageTypeLimit":   {"10"},
 		"EnableUserData":   {"true"},
@@ -999,9 +1004,11 @@ func (c *Client) mapDetail(raw rawItem) Detail {
 		PremiereDate:   premiereDate(raw.PremiereDate),
 		IsFavorite:     raw.UserData != nil && raw.UserData.IsFavorite,
 		Played:         raw.UserData != nil && raw.UserData.Played,
+		ResumeSeconds:  resumeSecondsOf(raw.UserData),
 		Media:          mediaInfoOf(raw.MediaSources),
 		Links:          externalLinksOf(raw.ProviderIds, raw.Type),
 		Sources:        mediaSourcesOf(raw.MediaSources),
+		TrailerURL:     trailerURLOf(raw),
 	}
 	for _, genre := range raw.Genres {
 		if genre = strings.TrimSpace(genre); genre != "" {
@@ -1028,7 +1035,7 @@ func (c *Client) mapDetail(raw rawItem) Detail {
 		d.RuntimeMinutes = int(raw.RunTimeTicks / (60 * 10_000_000))
 	}
 	if d.Item.ID != "" && strings.TrimSpace(raw.ImageTags.Primary) != "" {
-		d.PosterURL = c.base + "/Items/" + url.PathEscape(d.Item.ID) + "/Images/Primary?maxHeight=720&quality=85"
+		d.PosterURL = c.base + "/Items/" + url.PathEscape(d.Item.ID) + "/Images/Primary?maxHeight=1600&quality=90"
 	}
 	// Episodes often carry no backdrop of their own; both servers then
 	// point at the series backdrop through the parent backdrop fields.
@@ -1043,11 +1050,21 @@ func (c *Client) mapDetail(raw rawItem) Detail {
 	if backdropID != "" {
 		for i := range backdropTags {
 			d.BackdropURLs = append(d.BackdropURLs,
-				c.base+"/Items/"+url.PathEscape(backdropID)+"/Images/Backdrop/"+strconv.Itoa(i)+"?maxWidth=1280&quality=80")
+				c.base+"/Items/"+url.PathEscape(backdropID)+"/Images/Backdrop/"+strconv.Itoa(i)+"?maxWidth=1920&quality=90")
 		}
 		d.BackdropURL = d.BackdropURLs[0]
 	}
 	return d
+}
+
+// trailerURLOf picks the first remote trailer URL the server named.
+func trailerURLOf(raw rawItem) string {
+	for _, t := range raw.RemoteTrailers {
+		if u := strings.TrimSpace(t.URL); u != "" {
+			return u
+		}
+	}
+	return ""
 }
 
 // premiereDate keeps the date part of a server premiere timestamp
@@ -1199,7 +1216,8 @@ func mediaSourceInfoOf(src rawSource) MediaSourceInfo {
 			videoRange = strings.TrimSpace(st.VideoRange)
 		}
 		info.Streams = append(info.Streams, StreamInfo{
-			Kind: kind, Title: title, Language: language,
+			Index: st.Index,
+			Kind:  kind, Title: title, Language: language,
 			Codec:          strings.TrimSpace(st.Codec),
 			Width:          st.Width,
 			Height:         st.Height,
@@ -2175,11 +2193,22 @@ type rawItem struct {
 	ParentBackdropItemID    string            `json:"parentbackdropitemid"`
 	ParentBackdropImageTags []string          `json:"parentbackdropimagetags"`
 	ProviderIds             map[string]string `json:"providerids"`
+	RemoteTrailers          []struct {
+		URL string `json:"url"`
+	} `json:"remotetrailers"`
 }
 
 type rawUserData struct {
-	IsFavorite bool `json:"isfavorite"`
-	Played     bool `json:"played"`
+	IsFavorite            bool  `json:"isfavorite"`
+	Played                bool  `json:"played"`
+	PlaybackPositionTicks int64 `json:"playbackpositionticks"`
+}
+
+func resumeSecondsOf(u *rawUserData) float64 {
+	if u == nil || u.PlaybackPositionTicks <= 0 {
+		return 0
+	}
+	return float64(u.PlaybackPositionTicks) / 10_000_000
 }
 
 type rawPerson struct {
@@ -2266,7 +2295,7 @@ func (c *Client) mapItem(raw rawItem) Item {
 		backdropTags = raw.ParentBackdropImageTags
 	}
 	if backdropID != "" && len(backdropTags) > 0 {
-		it.BackdropURL = c.base + "/Items/" + url.PathEscape(backdropID) + "/Images/Backdrop/0?maxWidth=1280&quality=80"
+		it.BackdropURL = c.base + "/Items/" + url.PathEscape(backdropID) + "/Images/Backdrop/0?maxWidth=1920&quality=90"
 	}
 	return it
 }

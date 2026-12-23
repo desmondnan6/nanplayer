@@ -226,6 +226,10 @@ type FileItem struct {
 	ShareFidToken string
 	Name          string
 	Size          int64
+	// Own marks a file in the user's own drive (资源库 browse),
+	// not a share; Path is Baidu's full path for it.
+	Own  bool
+	Path string
 }
 
 // EncodeEpisodeID encodes a FileItem into a self-contained episode ID without secrets.
@@ -233,6 +237,12 @@ func EncodeEpisodeID(item FileItem) string {
 	q := url.Values{}
 	q.Set("sid", item.ShareID)
 	q.Set("fid", item.FileID)
+	if item.Own {
+		q.Set("own", "1")
+	}
+	if item.Path != "" {
+		q.Set("path", item.Path)
+	}
 	if item.ShareFidToken != "" {
 		q.Set("tok", item.ShareFidToken)
 	}
@@ -257,7 +267,8 @@ func DecodeEpisodeID(raw string) (FileItem, bool) {
 	q := u.Query()
 	sid := q.Get("sid")
 	fid := q.Get("fid")
-	if sid == "" || fid == "" {
+	own := q.Get("own") == "1"
+	if fid == "" || (sid == "" && !own) {
 		return FileItem{}, false
 	}
 	size, _ := strconv.ParseInt(q.Get("size"), 10, 64)
@@ -269,6 +280,8 @@ func DecodeEpisodeID(raw string) (FileItem, bool) {
 		ShareFidToken: q.Get("tok"),
 		Name:          q.Get("name"),
 		Size:          size,
+		Own:           own,
+		Path:          q.Get("path"),
 	}, true
 }
 

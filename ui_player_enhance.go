@@ -335,7 +335,11 @@ func subtitleScore(lang, title string, isDefault, forced bool, prefLang string) 
 // external server subtitle. sid=no in the mpv options keeps this
 // the single selection point, so the setting can turn it off.
 func (s *shell) maybeAutoSubtitle(p *playerState) {
-	if p.subAutoDone || !p.autoSubtitle || p.live {
+	if p.presetSubOff {
+		p.subAutoDone = true
+		return
+	}
+	if p.subAutoDone || (!p.autoSubtitle && !p.presetSubPicked) || p.live {
 		return
 	}
 	v := p.mpv()
@@ -348,7 +352,11 @@ func (s *shell) maybeAutoSubtitle(p *playerState) {
 		if t.Type != mpv.TrackSub {
 			continue
 		}
-		if score := subtitleScore(t.Lang, t.Title, t.Default, t.Forced, p.subPrefLang); score > bestScore {
+		score := subtitleScore(t.Lang, t.Title, t.Default, t.Forced, p.subPrefLang)
+		if p.presetSubPicked && t.Lang == p.presetSubLang && t.Title == p.presetSubTitle {
+			score += 1000
+		}
+		if score > bestScore {
 			bestID, bestScore = t.ID, score
 		}
 	}
@@ -366,7 +374,11 @@ func (s *shell) maybeAutoSubtitle(p *playerState) {
 		if !t.External || t.DeliveryURL == "" || p.extSubLoaded[t.Index] {
 			continue
 		}
-		if score := subtitleScore(t.Language, t.Title, t.Default, t.Forced, p.subPrefLang); score > bestScore {
+		score := subtitleScore(t.Language, t.Title, t.Default, t.Forced, p.subPrefLang)
+		if p.presetSubPicked && t.Index == p.presetSubIndex {
+			score += 1000
+		}
+		if score > bestScore {
 			track := t
 			best, bestScore = &track, score
 		}
