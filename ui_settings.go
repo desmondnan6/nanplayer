@@ -51,6 +51,20 @@ const (
 const settingAutoNext = "playback.autoNext"
 const settingAspectMode = "playback.aspectMode"
 
+// settingUpdatePrompted stores the version the startup update popup
+// last showed, so the same version only pops up once; a newer
+// release pops up again. The 设置 → 检查更新 badge stays regardless.
+const settingUpdatePrompted = "update.promptedVersion"
+
+// Update check modes: silent refreshes the badge only, manual (from
+// 设置/关于） opens the details sheet, startup pops the update sheet
+// over the home page when a new version is found.
+const (
+	updateCheckSilent = iota
+	updateCheckManual
+	updateCheckStartup
+)
+
 type settingsState struct {
 	started bool
 	loading bool
@@ -92,6 +106,9 @@ type settingsState struct {
 	checkingUpdate bool
 	checkFailed    bool
 	update         *app.UpdateInfo // last successful check, retained when the sheet closes
+	updatePopup    bool            // startup update popup showing over the tab pages
+	updatePending  bool            // startup popup waiting for a tab page (player/detail/form open)
+	updatePrompted string          // version the startup popup already showed
 	updateCtx      context.Context // identifies the active download, including queued UI callbacks
 	updateProgress int             // 0–100 while downloading; negative when the size is unknown
 	updateCancel   func()
@@ -179,7 +196,7 @@ func (s *shell) settingsView() {
 	if !s.settings.started {
 		s.settings.started = true
 		s.loadSettings()
-		s.startUpdateCheck(false)
+		s.startUpdateCheck(updateCheckSilent)
 	}
 	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		if s.settings.aboutOpen {
@@ -751,16 +768,19 @@ func (s *shell) updateRow() {
 	menuStatusRow(iconRefresh, "检查更新", status, available).Disabled(s.settings.checkingUpdate).OnClick(s.action(func() {
 		s.settings.notice = ""
 		if available {
+			s.settings.updatePopup = false
 			s.settings.sheet = setSheetUpdate
 			return
 		}
-		s.startUpdateCheck(true)
+		s.startUpdateCheck(updateCheckManual)
 	}))
 }
 
-// The first visit checks silently. A manual check can open details only
-// if the user is still on the page that requested them.
-func (s *shell) startUpdateCheck(manual bool) {
+// The first settings visit checks silently. A manual check can open
+// details only if the user is still on the page that requested them.
+// The startup check pops the update sheet over the tab pages, once
+// per version.
+func (s *shell) startUpdateCheck(mode int) {
 	if s.settings.checkingUpdate {
 		return
 	}
@@ -769,10 +789,20 @@ func (s *shell) startUpdateCheck(manual bool) {
 	go func() {
 		var info app.UpdateInfo
 		var err error
+		prompted := ""
 		defer func() {
-			s.update(func() { s.finishUpdateCheck(info, err, manual && about == s.settings.aboutOpen) })
+			s.update(func() {
+				if mode == updateCheckStartup {
+					s.finishStartupUpdateCheck(info, err, prompted)
+					return
+				}
+				s.finishUpdateCheck(info, err, mode == updateCheckManual && about == s.settings.aboutOpen)
+			})
 		}()
 		defer logging.Recover("startUpdateCheck", &err)
+		if mode == updateCheckStartup && s.svc != nil {
+			_, _ = s.svc.GetSetting(settingUpdatePrompted, &prompted)
+		}
 		info, err = s.svc.CheckUpdate(context.Background())
 	}()
 }
@@ -784,10 +814,69 @@ func (s *shell) finishUpdateCheck(info app.UpdateInfo, err error, showDetails bo
 		return
 	}
 	s.settings.update = &info
+	if !info.HasUpdate {
+		s.settings.updatePending = false
+	}
 	if showDetails && info.HasUpdate && s.tab == tabSettings && s.settings.sheet == setSheetNone &&
 		!s.settings.panOpen && s.media == nil && s.scan == nil {
+		s.settings.updatePopup = false
 		s.settings.sheet = setSheetUpdate
 	}
+}
+
+// finishStartupUpdateCheck shows the 发现新版本 popup when the
+// startup check finds a new version that has not popped up before.
+// If the user already jumped into the player/detail/a form, the
+// popup waits until they are back on a tab page.
+func (s *shell) finishStartupUpdateCheck(info app.UpdateInfo, err error, prompted string) {
+	s.settings.checkingUpdate = false
+	s.settings.checkFailed = err != nil
+	if err != nil {
+		return
+	}
+	s.settings.update = &info
+	if prompted != "" {
+		s.settings.updatePrompted = prompted
+	}
+	if !info.HasUpdate || !info.HasPackage || info.LatestVersion == "" ||
+		info.LatestVersion == s.settings.updatePrompted {
+		s.settings.updatePending = false
+		return
+	}
+	s.settings.updatePending = true
+	s.maybeShowUpdatePopup()
+}
+
+// updatePopupEligible reports whether the startup popup may show
+// now: on a tab page with nothing else open over it.
+func (s *shell) updatePopupEligible() bool {
+	return s.player == nil && s.detail == nil && s.favorites == nil && s.scan == nil &&
+		s.media == nil && s.panBrowse == nil && !s.formOpen() &&
+		!(s.files != nil && (s.files.sheet || s.files.browsing)) &&
+		s.settings.sheet == setSheetNone && !s.settings.panOpen && !s.settings.aboutOpen &&
+		!s.live.importOpen && !s.private.urlOpen && s.private.menu == "" &&
+		!s.homeSearchActive()
+}
+
+// maybeShowUpdatePopup promotes a pending startup popup to visible
+// and records the version as prompted, so it shows only once.
+func (s *shell) maybeShowUpdatePopup() {
+	if !s.settings.updatePending || s.settings.updatePopup {
+		return
+	}
+	info := s.settings.update
+	if info == nil || !info.HasUpdate || !info.HasPackage || info.LatestVersion == "" ||
+		info.LatestVersion == s.settings.updatePrompted {
+		s.settings.updatePending = false
+		return
+	}
+	if !s.updatePopupEligible() {
+		return
+	}
+	s.settings.updatePending = false
+	s.settings.updatePopup = true
+	s.settings.updatePrompted = info.LatestVersion
+	s.saveSetting(settingUpdatePrompted, info.LatestVersion)
 }
 
 func (s *shell) updateSheet() {
@@ -807,6 +896,7 @@ func (s *shell) updateSheet() {
 				s.startUpdateDownload(info, inApp)
 			}
 		}))
+		ghostButton("稍后").OnClick(s.action(s.dismissUpdateSheet))
 		if s.settings.notice != "" {
 			ui.Text(s.settings.notice).Style(style.FontSize(13), style.TextColor(colAccentLt), style.LineHeight(1.5))
 		}
@@ -868,6 +958,7 @@ func (s *shell) dismissUpdateSheet() {
 	s.settings.updateCtx = nil
 	s.settings.updateProgress = 0
 	s.settings.sheet = setSheetNone
+	s.settings.updatePopup = false
 }
 
 // On iOS, only a verified direct IPA link is opened directly; everything else
@@ -969,6 +1060,7 @@ func (s *shell) finishUpdate(ctx context.Context, err error, notice string) {
 		s.settings.notice = notice
 		if err == nil {
 			s.settings.sheet = setSheetNone
+			s.settings.updatePopup = false
 		}
 	})
 }

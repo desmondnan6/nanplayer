@@ -1,4 +1,4 @@
-// NanPlayer publishes releases on GitHub (xu619231923-hash/nanplayer).
+// NanPlayer publishes releases on GitHub (desmondnan6/nanplayer).
 package app
 
 import (
@@ -17,17 +17,17 @@ import (
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.2.18"
+const Version = "0.2.20"
 
 // The releases list includes published prereleases used to distribute betas.
-const updateLatestURL = "https://api.github.com/repos/xu619231923-hash/nanplayer/releases?per_page=20"
+const updateLatestURL = "https://api.github.com/repos/desmondnan6/nanplayer/releases?per_page=20"
 
 const (
-	primaryOrigin  = "https://raw.githubusercontent.com/xu619231923-hash/nanplayer/main"
-	backupOrigin   = "https://cdn.jsdelivr.net/gh/xu619231923-hash/nanplayer@main"
+	primaryOrigin  = "https://raw.githubusercontent.com/desmondnan6/nanplayer/main"
+	backupOrigin   = "https://cdn.jsdelivr.net/gh/desmondnan6/nanplayer@main"
 	manifestPath   = "/mobile/stable/downloads.json"
 	mobilePath     = "/mobile/v"
-	githubReleases = "https://github.com/xu619231923-hash/nanplayer/releases"
+	githubReleases = "https://github.com/desmondnan6/nanplayer/releases"
 	githubDownload = githubReleases + "/download/v"
 )
 
@@ -143,7 +143,7 @@ func checkUpdate(ctx context.Context, platform string, transport http.RoundTripp
 	return info, err
 }
 
-const jsdelivrVersionsURL = "https://data.jsdelivr.com/v1/packages/gh/xu619231923-hash/nanplayer"
+const jsdelivrVersionsURL = "https://data.jsdelivr.com/v1/packages/gh/desmondnan6/nanplayer"
 
 func checkJsdelivr(ctx context.Context, platform string, transport http.RoundTripper) (UpdateInfo, error) {
 	var payload struct {

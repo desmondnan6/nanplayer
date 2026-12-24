@@ -96,6 +96,9 @@ func (s *shell) formOpen() bool {
 }
 
 func (s *shell) refresh() {
+	// A startup update popup that waited out the player/detail/
+	// form shows as soon as an action lands back on a tab page.
+	s.maybeShowUpdatePopup()
 	if s.changed != nil {
 		s.changed.Notify()
 	}
@@ -192,9 +195,12 @@ func (s *shell) view() {
 	if !s.serversRead && s.svc != nil {
 		s.serversRead = true
 		s.loadMediaServers(&s.private)
-		// Silent update check at startup; a new version shows on
-		// the 设置 → 检查更新 row, no popup interrupting playback.
-		s.startUpdateCheck(false)
+		// Update check at startup; a new version pops the
+		// 发现新版本 sheet once per version (and shows on the
+		// 设置 → 检查更新 row). If the user is already in the
+		// player/detail/a form it waits for a tab page instead
+		// of interrupting playback or typing.
+		s.startUpdateCheck(updateCheckStartup)
 	}
 	theme := appTheme()
 	ui.Effect(func() { c.SetTheme(theme.WithPreferences(c.Preferences())) })
@@ -328,6 +334,9 @@ func (s *shell) page() {
 			s.fileSheet()
 		}
 		ui.Dynamic(s.tabBar)
+		if s.settings.updatePopup {
+			s.updateSheet()
+		}
 	})
 }
 
@@ -338,7 +347,7 @@ func (s *shell) tabBar() {
 	if bottom > 120 { // keyboard up
 		return
 	}
-	if s.detail != nil || s.favorites != nil || s.media != nil || s.panBrowse != nil || (s.files != nil && (s.files.sheet || s.files.browsing)) || (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.settings.aboutOpen)) ||
+	if s.settings.updatePopup || s.detail != nil || s.favorites != nil || s.media != nil || s.panBrowse != nil || (s.files != nil && (s.files.sheet || s.files.browsing)) || (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.settings.aboutOpen)) ||
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
@@ -428,11 +437,14 @@ func (s *shell) closeOtherSheets(keep string) {
 		s.private.urlOpen = false
 	}
 	s.private.menu = ""
+	// The startup update popup never stacks with another sheet; a
+	// pending one still shows later on a tab page.
+	s.settings.updatePopup = false
 }
 
 // canGoBack reports whether the system back key has somewhere to go.
 func (s *shell) canGoBack() bool {
-	return s.player != nil || s.detail != nil || s.favorites != nil || s.media != nil || s.scan != nil ||
+	return s.settings.updatePopup || s.player != nil || s.detail != nil || s.favorites != nil || s.media != nil || s.scan != nil ||
 		(s.files != nil && (s.files.sheet || s.files.browsing)) ||
 		s.settings.sheet != setSheetNone ||
 		s.settings.panOpen || s.live.importOpen || s.tab != tabHome ||
@@ -442,6 +454,8 @@ func (s *shell) canGoBack() bool {
 // goBack unwinds one level of UI, innermost first.
 func (s *shell) goBack() {
 	switch {
+	case s.settings.updatePopup:
+		s.dismissUpdateSheet()
 	case s.player != nil:
 		p := s.player
 		switch {

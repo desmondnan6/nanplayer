@@ -927,6 +927,60 @@ func TestUpdateBadgeAndAboutShareRelease(t *testing.T) {
 	}
 }
 
+func TestStartupUpdatePopupOncePerVersion(t *testing.T) {
+	s := fakeShell() // home tab
+	info := app.UpdateInfo{HasUpdate: true, HasPackage: true, LatestVersion: "9.9.9", Notes: "新版说明"}
+	s.finishStartupUpdateCheck(info, nil, "")
+	if !s.settings.updatePopup || s.settings.updatePrompted != "9.9.9" {
+		t.Fatal("startup check should pop the update sheet and record the version")
+	}
+	tt := ui.NewTester(s.view, 390, 844)
+	if !tt.HasExactText("发现新版本") || !tt.HasExactText("稍后") {
+		t.Fatalf("popup should show title and 稍后： %v", tt.Texts())
+	}
+	if err := tt.Click("稍后"); err != nil || s.settings.updatePopup || tt.HasExactText("发现新版本") {
+		t.Fatalf("稍后 should dismiss the popup: %v", err)
+	}
+	// Same version already prompted (persisted): no popup next launch.
+	s.finishStartupUpdateCheck(info, nil, "9.9.9")
+	if s.settings.updatePopup || s.settings.updatePending {
+		t.Fatal("same version must not pop up again")
+	}
+	// A newer version pops up again.
+	info.LatestVersion = "9.9.10"
+	s.finishStartupUpdateCheck(info, nil, "9.9.9")
+	if !s.settings.updatePopup {
+		t.Fatal("newer version should pop up again")
+	}
+	s.refresh() // finishStartupUpdateCheck normally runs inside s.update
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	if s.settings.updatePopup {
+		t.Fatal("back should dismiss the popup")
+	}
+	// No package / no update: never pop.
+	s.finishStartupUpdateCheck(app.UpdateInfo{HasUpdate: true, LatestVersion: "9.9.11"}, nil, "")
+	s.finishStartupUpdateCheck(app.UpdateInfo{LatestVersion: appVersion}, nil, "")
+	if s.settings.updatePopup || s.settings.updatePending {
+		t.Fatal("no-package or up-to-date must not pop up")
+	}
+}
+
+func TestStartupUpdatePopupWaitsForTabPage(t *testing.T) {
+	s := fakeShell()
+	s.detail = &mediaDetailState{}
+	info := app.UpdateInfo{HasUpdate: true, HasPackage: true, LatestVersion: "9.9.9"}
+	s.finishStartupUpdateCheck(info, nil, "")
+	if s.settings.updatePopup || !s.settings.updatePending || s.settings.updatePrompted != "" {
+		t.Fatal("popup should wait while the detail page is open, unrecorded")
+	}
+	s.detail = nil
+	s.refresh()
+	if !s.settings.updatePopup || s.settings.updatePrompted != "9.9.9" {
+		t.Fatal("popup should show once back on a tab page")
+	}
+}
+
 func TestSettingsUpdateResults(t *testing.T) {
 	s := fakeShell()
 	s.tab = tabSettings
