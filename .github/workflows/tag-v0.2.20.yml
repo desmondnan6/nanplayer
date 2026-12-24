@@ -1,0 +1,42 @@
+name: Tag v0.2.20 and dispatch release
+
+on:
+  push:
+    branches:
+      - sync-v0.2.20
+    paths:
+      - ".github/workflows/tag-v0.2.20.yml"
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Tag v0.2.20 and dispatch release workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "Main commit: $(git rev-parse HEAD)"
+          git log -1 --oneline
+          grep '"version": "0.2.20"' mygo.json
+          if git rev-parse "v0.2.20" >/dev/null 2>&1; then
+            echo "Tag v0.2.20 already exists locally"
+          elif git ls-remote --exit-code --tags origin "refs/tags/v0.2.20" >/dev/null 2>&1; then
+            echo "Tag v0.2.20 already exists on origin"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a v0.2.20 -m "NanPlayer v0.2.20"
+            git push origin v0.2.20
+          fi
+          gh workflow run release.yml --ref v0.2.20 -f version=v0.2.20
