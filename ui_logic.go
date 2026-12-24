@@ -540,10 +540,8 @@ func danmakuStatusText(status app.DanmakuStatus, count int, err error) string {
 	switch status {
 	case app.DanmakuMatched:
 		return fmt.Sprintf("已加载 %d 条", count)
-	case app.DanmakuCandidates:
-		return "没自动对上，点这里手动选"
-	case app.DanmakuEmpty:
-		return "没找到弹幕，点这里手动搜"
+	case app.DanmakuCandidates, app.DanmakuEmpty:
+		return "没有匹配到弹幕，请手动搜索"
 	default:
 		return "正在自动匹配…"
 	}

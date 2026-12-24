@@ -415,8 +415,8 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	s.player.dmStatus = danmakuStatusText(app.DanmakuCandidates, 0, nil)
 	s.refresh()
 	tt.Frame()
-	if search, ok := tt.Find("搜索"); !ok || search.Y >= searchWithCard.Y || tt.HasText(s.player.dmStatus) || !tt.HasText("B站") {
-		t.Fatal("when manual selection is needed, the search and candidates should appear without a status card")
+	if search, ok := tt.Find("搜索"); !ok || search.Y >= searchWithCard.Y || !tt.HasText("没有匹配到弹幕，请手动搜索") || !tt.HasText("B站") {
+		t.Fatal("when manual selection is needed, the unmatched prompt, search and candidates should appear")
 	}
 	if err := tt.Click("更多"); err != nil || s.player.panel != panelNone {
 		t.Fatalf("More should close the open drawer: %v", err)

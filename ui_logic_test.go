@@ -575,8 +575,9 @@ func TestDanmakuStatusText(t *testing.T) {
 	if danmakuStatusText(app.DanmakuMatched, 42, nil) != "已加载 42 条" {
 		t.Error("matched text wrong")
 	}
-	if danmakuStatusText(app.DanmakuCandidates, 0, nil) == "" || danmakuStatusText(app.DanmakuEmpty, 0, nil) == "" {
-		t.Error("candidate/empty text missing")
+	if danmakuStatusText(app.DanmakuCandidates, 0, nil) != "没有匹配到弹幕，请手动搜索" ||
+		danmakuStatusText(app.DanmakuEmpty, 0, nil) != "没有匹配到弹幕，请手动搜索" {
+		t.Error("unmatched text wrong")
 	}
 	if danmakuStatusText(app.DanmakuMatched, 0, errors.New("x")) != "匹配失败，点这里手动搜" {
 		t.Error("error text wrong")

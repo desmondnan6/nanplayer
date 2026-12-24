@@ -207,6 +207,49 @@ func TestDanmakuMatchAggregatedPlatformLabels(t *testing.T) {
 	}
 }
 
+// Media-server playback carries the season in the episode name
+// ("第1季 第1集 · 标题") while the danmaku candidate carries it in
+// the series title ("示例剧 第一季 (2026) 【电视剧】 from bili").
+// Automatic matching must compare season + episode, not require the
+// bare series title to equal the season-suffixed candidate title.
+func TestDanmakuMatchSeasonFromEpisodeName(t *testing.T) {
+	episodes := []danmaku.Episode{
+		{ID: "bili:s6e1", AnimeID: "show6:bili", Anime: "示例剧 第六季 (2026) 【电视剧】 from bili", Name: "【B站】 第1集"},
+		{ID: "bili:s1e1", AnimeID: "show1:bili", Anime: "示例剧 第一季 (2023) 【电视剧】 from bili", Name: "【B站】 第1集"},
+		{ID: "bili:s2e1", AnimeID: "show2:bili", Anime: "示例剧 第2季 (2024) 【电视剧】 from bili", Name: "【B站】 第1集"},
+	}
+	for _, tc := range []struct {
+		title, episode, want string
+	}{
+		{"示例剧", "第1季 第1集 · 开端", "bili:s1e1"},
+		{"示例剧", "第2季 第1集 · 续集", "bili:s2e1"},
+		{"示例剧 第六季", "第1集", "bili:s6e1"},
+		{"示例剧", "S01E01", "bili:s1e1"},
+	} {
+		selected, matched := matchDanmakuEpisodeWithMeta(episodes, tc.title, "", tc.episode, 0, false, "")
+		if !matched || selected.ID != tc.want {
+			t.Errorf("match %q %q = %+v, %v, want %s", tc.title, tc.episode, selected, matched, tc.want)
+		}
+	}
+	// No season anywhere: different seasons stay ambiguous for
+	// manual selection instead of guessing.
+	if _, matched := matchDanmakuEpisodeWithMeta(episodes, "示例剧", "", "第1集", 0, false, ""); matched {
+		t.Error("seasonless episode auto-matched across seasons")
+	}
+	// A seasonless candidate (single-season listing) still matches a
+	// known season when it is the only candidate, but an exact-season
+	// candidate wins over it.
+	seasonless := danmaku.Episode{ID: "bili:plain", AnimeID: "show:bili", Anime: "示例剧 (2023) 【电视剧】 from bili", Name: "【B站】 第1集"}
+	selected, matched := matchDanmakuEpisodeWithMeta([]danmaku.Episode{seasonless}, "示例剧", "", "第1季 第1集", 0, false, "")
+	if !matched || selected.ID != "bili:plain" {
+		t.Errorf("seasonless candidate = %+v, %v", selected, matched)
+	}
+	selected, matched = matchDanmakuEpisodeWithMeta([]danmaku.Episode{seasonless, episodes[1]}, "示例剧", "", "第1季 第1集", 0, false, "")
+	if !matched || selected.ID != "bili:s1e1" {
+		t.Errorf("exact season should win = %+v, %v", selected, matched)
+	}
+}
+
 func TestDanmakuLoadSource(t *testing.T) {
 	_, s := newTestService(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -34,9 +34,9 @@ func TestDirectEpisodeIDParsing(t *testing.T) {
 		{"youku", "https://example.com/v_show/id_X123.html", "", false},
 		{"sohu", "https://example.com/v/123456.html", "", false},
 	} {
-		got, ok := directEpisodeID(tc.site, tc.raw)
+		got, ok := localEpisodeID(tc.site, tc.raw)
 		if ok != tc.ok || got != tc.want {
-			t.Errorf("directEpisodeID(%q, %q) = (%q, %v), want (%q, %v)", tc.site, tc.raw, got, ok, tc.want, tc.ok)
+			t.Errorf("localEpisodeID(%q, %q) = (%q, %v), want (%q, %v)", tc.site, tc.raw, got, ok, tc.want, tc.ok)
 		}
 	}
 }
@@ -200,9 +200,9 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider := &directProvider{
+	provider := &localProvider{
 		http: server.Client(),
-		endpoints: directEndpoints{
+		endpoints: localEndpoints{
 			so360:        server.URL,
 			web360:       server.URL,
 			qqBarrage:    server.URL,
@@ -217,7 +217,7 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 			biliComment:  server.URL,
 		},
 	}
-	client := &Client{direct: provider, HTTP: server.Client()}
+	client := &Client{local: provider, HTTP: server.Client()}
 
 	// Empty longData array must return nil without error.
 	if eps, err := client.Search(context.Background(), "空结果", ""); err != nil || len(eps) != 0 {
@@ -348,9 +348,9 @@ func TestDirectYoukuFallbackProbeWithoutDuration(t *testing.T) {
 	defer server.Close()
 
 	client := &Client{
-		direct: &directProvider{
+		local: &localProvider{
 			http: server.Client(),
-			endpoints: directEndpoints{
+			endpoints: localEndpoints{
 				youkuShow:    server.URL,
 				youkuBarrage: server.URL,
 			},
@@ -397,7 +397,7 @@ func TestSampleCommentsCoversFullTimeline(t *testing.T) {
 }
 
 func TestSegmentWorkerPanicPreservesPartialSuccess(t *testing.T) {
-	p := &directProvider{}
+	p := &localProvider{}
 	fetch := func(_ context.Context, key string) ([]Comment, error) {
 		if key == "failure" {
 			panic("segment failed")

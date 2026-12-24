@@ -76,7 +76,7 @@ type settingsState struct {
 	pan []app.PanProviderState
 
 	danmakuAuto    bool   // 自动弹幕，默认开 (danmaku.enabled)
-	danmakuAPI     string // 弹弹Play 兼容服务地址，空/默认=公共实例
+	danmakuAPI     string // 自定义弹幕服务地址，空=内置本地聚合
 	danmakuAPIMsg  string
 	danmakuSize    float64
 	danmakuDensity float64 // 0–100 slider (stored as ""/low/high)
@@ -104,14 +104,17 @@ func (s *shell) loadSettings() {
 		liveSources, err := s.svc.LiveSources()
 		protect, autoNext, autoSubtitle := false, true, true
 		danmakuAuto := true // 自动弹幕默认开，存过的关闭状态优先
-		danmakuAPI := app.DefaultDanmakuAPIAddress
+		danmakuAPI := ""
 		size := danmakuDefaultSize
 		density, quality, decode := "", "", ""
 		if s.svc != nil {
 			_, _ = s.svc.GetSetting(app.SettingDanmakuEnabled, &danmakuAuto)
 			storedAPI := ""
 			if ok, _ := s.svc.GetSetting(app.SettingDanmakuAPI, &storedAPI); ok && strings.TrimSpace(storedAPI) != "" {
-				danmakuAPI = strings.TrimSpace(storedAPI)
+				// Legacy built-in addresses are cleared, not shown.
+				if !app.IsLegacyDanmakuAddress(storedAPI) {
+					danmakuAPI = strings.TrimSpace(storedAPI)
+				}
 			}
 			_, _ = s.svc.GetSetting(app.SettingDanmakuProtectSubtitle, &protect)
 			_, _ = s.svc.GetSetting(app.SettingDanmakuSize, &size)
@@ -998,10 +1001,10 @@ func (s *shell) playbackSheet() {
 			s.saveSetting(app.SettingDanmakuEnabled, on)
 		})
 		ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(6, 0, 0, 0)).Children(func() {
-			fieldLabel("弹幕服务地址（弹弹Play 兼容 API）")
-			in := fieldInput(&s.settings.danmakuAPI, app.DefaultDanmakuAPIAddress)
+			fieldLabel("自定义弹幕服务地址（可选，弹弹Play 兼容 API）")
+			in := fieldInput(&s.settings.danmakuAPI, "留空使用内置本地弹幕")
 			in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnDone).Label("弹幕服务地址")
-			ui.Text("默认是公共聚合实例（多平台弹幕聚合）；公共实例可能失效，可改填自建 danmu_api 地址，清空后保存恢复默认。弹幕加载失败不影响播放，并会自动回退内置弹幕源；播放页仍可手动开关、换源。").Style(style.FontSize(12), style.TextColor(colMuted), style.FixedLineHeight(18))
+			ui.Text("弹幕由内置本地聚合提供（danmu_api 方式，App 内直接请求腾讯/爱奇艺/优酷/芒果/B站弹幕，不经过外部弹幕服务器）。也可改填自建 danmu_api 地址，清空后保存恢复内置；播放页仍可手动开关、换源。").Style(style.FontSize(12), style.TextColor(colMuted), style.FixedLineHeight(18))
 			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
 				chip("保存地址", true).Role(ui.RoleButton).OnClick(s.action(func() {
 					address := strings.TrimSpace(s.settings.danmakuAPI)
@@ -1010,15 +1013,12 @@ func (s *shell) playbackSheet() {
 						return
 					}
 					s.saveSetting(app.SettingDanmakuAPI, address)
-					if address == "" {
-						s.settings.danmakuAPI = app.DefaultDanmakuAPIAddress
-					}
 					s.settings.danmakuAPIMsg = "已保存，下次播放弹幕时生效"
 				}))
-				chip("恢复默认", false).Role(ui.RoleButton).OnClick(s.action(func() {
-					s.settings.danmakuAPI = app.DefaultDanmakuAPIAddress
+				chip("恢复内置", false).Role(ui.RoleButton).OnClick(s.action(func() {
+					s.settings.danmakuAPI = ""
 					s.saveSetting(app.SettingDanmakuAPI, "")
-					s.settings.danmakuAPIMsg = "已恢复默认公共实例"
+					s.settings.danmakuAPIMsg = "已恢复内置本地弹幕"
 				}))
 				chip("从剪贴板粘贴", false).Role(ui.RoleButton).OnClick(s.action(func() {
 					s.pasteInto(&s.settings.danmakuAPI)

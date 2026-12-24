@@ -1,3 +1,10 @@
+// Built-in local danmaku aggregation, in the style of the
+// open-source huangxd-/danmu_api server but reimplemented in Go
+// and running inside the app: no external danmaku server is
+// contacted. A 360kan search resolves a title to platform play
+// links （腾讯/爱奇艺/优酷/芒果/B站）, then each platform's own
+// danmaku endpoints are fetched directly. This is the sole
+// built-in source; earlier merged/remote defaults were removed.
 package danmaku
 
 import (
@@ -30,12 +37,12 @@ import (
 )
 
 const (
-	directUserAgent        = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-	directMaxCandidates    = 8
-	directMaxVarietyRows   = 4
-	directMaxVarietyYears  = 3
-	directSegmentWorkers   = 8
-	directSegmentTimeout   = 15 * time.Second
+	localUserAgent         = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	localMaxCandidates     = 8
+	localMaxVarietyRows    = 4
+	localMaxVarietyYears   = 3
+	localSegmentWorkers    = 8
+	localSegmentTimeout    = 15 * time.Second
 	iqiyiDecodeXOR         = uint64(0x75706971676c)
 	iqiyiSegmentSeconds    = 300
 	iqiyiMaxSegments       = 60
@@ -52,9 +59,9 @@ const (
 	detailEpisodeBatchSize = 200
 )
 
-var directPlatformOrder = []string{"qq", "qiyi", "youku", "imgo", "bilibili1"}
+var localPlatformOrder = []string{"qq", "qiyi", "youku", "imgo", "bilibili1"}
 
-type directEndpoints struct {
+type localEndpoints struct {
 	so360        string
 	web360       string
 	qqBarrage    string
@@ -69,8 +76,8 @@ type directEndpoints struct {
 	biliComment  string
 }
 
-func defaultDirectEndpoints() directEndpoints {
-	return directEndpoints{
+func defaultLocalEndpoints() localEndpoints {
+	return localEndpoints{
 		so360:        "https://api.so.360kan.com",
 		web360:       "https://api.web.360kan.com",
 		qqBarrage:    "https://dm.video.qq.com",
@@ -85,15 +92,15 @@ func defaultDirectEndpoints() directEndpoints {
 	}
 }
 
-type directProvider struct {
+type localProvider struct {
 	http      *http.Client
-	endpoints directEndpoints
+	endpoints localEndpoints
 }
 
-func newDirectProvider(httpClient *http.Client) *directProvider {
-	return &directProvider{
+func newLocalProvider(httpClient *http.Client) *localProvider {
+	return &localProvider{
 		http:      httpClient,
-		endpoints: defaultDirectEndpoints(),
+		endpoints: defaultLocalEndpoints(),
 	}
 }
 
@@ -109,10 +116,10 @@ func platformLabel(site string) string {
 }
 
 func supportedPlatform(site string) bool {
-	return slices.Contains(directPlatformOrder, site)
+	return slices.Contains(localPlatformOrder, site)
 }
 
-func formatDirectAnime(title, year, cat, site string) string {
+func formatLocalAnime(title, year, cat, site string) string {
 	title = strings.TrimSpace(title)
 	year = strings.TrimSpace(year)
 	cat = strings.TrimSpace(cat)
@@ -156,7 +163,7 @@ type so360Row struct {
 	PlaylinksYear   json.RawMessage `json:"playlinks_year"`
 }
 
-func (p *directProvider) Search(ctx context.Context, title, episode string) ([]Episode, error) {
+func (p *localProvider) Search(ctx context.Context, title, episode string) ([]Episode, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return nil, nil
@@ -165,12 +172,24 @@ func (p *directProvider) Search(ctx context.Context, title, episode string) ([]E
 	episodes, err := p.search(ctx, title, targetEp)
 	if err == nil && len(episodes) == 0 && targetEp > 0 && ctx.Err() == nil {
 		// 360 can return different series metadata for a title plus an episode number.
-		return p.search(ctx, title+" "+strconv.Itoa(targetEp), targetEp)
+		episodes, err = p.search(ctx, title+" "+strconv.Itoa(targetEp), targetEp)
 	}
-	return episodes, err
+	// One entry per platform episode: duplicate rows from the
+	// search index must not clutter the candidate list.
+	seen := make(map[string]bool, len(episodes))
+	unique := episodes[:0]
+	for _, ep := range episodes {
+		key := ep.AnimeID + "|" + ep.ID
+		if ep.ID == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, ep)
+	}
+	return unique, err
 }
 
-func (p *directProvider) search(ctx context.Context, title string, targetEp int) ([]Episode, error) {
+func (p *localProvider) search(ctx context.Context, title string, targetEp int) ([]Episode, error) {
 	searchURL := fmt.Sprintf("%s/index?force_v=1&kw=%s&from=&pageno=1&v_ap=1&tab=all",
 		strings.TrimRight(p.endpoints.so360, "/"), url.QueryEscape(title))
 	data, err := p.get(ctx, searchURL, nil)
@@ -204,7 +223,7 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 		sites         []string
 		exact         bool
 	}
-	queryNorm := normalizeDirectTitle(title)
+	queryNorm := normalizeLocalTitle(title)
 	var candidates []candidateRow
 	for _, row := range parsed.Rows {
 		if strings.TrimSpace(row.TitleTxt) == "" {
@@ -212,7 +231,7 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 		}
 		links, varietyLinks := parsePlaylinks(row.Playlinks)
 		var sites []string
-		for _, site := range directPlatformOrder {
+		for _, site := range localPlatformOrder {
 			if links[site] != "" || len(varietyLinks[site]) > 0 || (row.SeriesSite == site && len(parsePlaylinkList(row.SeriesPlaylinks)) > 0) {
 				sites = append(sites, site)
 			}
@@ -226,7 +245,7 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 			varietyLinks:  varietyLinks,
 			playlinkYears: parsePlaylinksYear(row.PlaylinksYear),
 			sites:         sites,
-			exact:         normalizeDirectTitle(row.TitleTxt) == queryNorm,
+			exact:         normalizeLocalTitle(row.TitleTxt) == queryNorm,
 		})
 	}
 	slices.SortStableFunc(candidates, func(a, b candidateRow) int {
@@ -238,8 +257,8 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 		}
 		return 0
 	})
-	if len(candidates) > directMaxCandidates {
-		candidates = candidates[:directMaxCandidates]
+	if len(candidates) > localMaxCandidates {
+		candidates = candidates[:localMaxCandidates]
 	}
 
 	type v2Key struct {
@@ -335,7 +354,7 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 	varietySeen := map[varietyKey]bool{}
 	varietyRowsQueued := 0
 	for _, c := range candidates {
-		if c.row.CatName != "综艺" || c.row.EnID == "" || varietyRowsQueued >= directMaxVarietyRows {
+		if c.row.CatName != "综艺" || c.row.EnID == "" || varietyRowsQueued >= localMaxVarietyRows {
 			continue
 		}
 		varietyRowsQueued++
@@ -367,14 +386,14 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 		switch row.CatName {
 		case "电影":
 			for _, site := range c.sites {
-				id, ok := directEpisodeID(site, c.playlinks[site])
+				id, ok := localEpisodeID(site, c.playlinks[site])
 				if !ok {
 					continue
 				}
 				episodes = append(episodes, Episode{
 					ID:      id,
 					AnimeID: row.EnID + ":" + site,
-					Anime:   formatDirectAnime(row.TitleTxt, string(row.Year), row.CatName, site),
+					Anime:   formatLocalAnime(row.TitleTxt, string(row.Year), row.CatName, site),
 					Name:    fmt.Sprintf("【%s】 正片", platformLabel(site)),
 				})
 			}
@@ -390,10 +409,10 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 					continue
 				}
 				animeID := row.EnID + ":" + site
-				animeLabel := formatDirectAnime(row.TitleTxt, string(row.Year), row.CatName, site)
+				animeLabel := formatLocalAnime(row.TitleTxt, string(row.Year), row.CatName, site)
 				label := platformLabel(site)
 				for i, epURL := range urls {
-					id, ok := directEpisodeID(site, epURL)
+					id, ok := localEpisodeID(site, epURL)
 					if !ok {
 						continue
 					}
@@ -409,17 +428,17 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 				}
 			}
 		case "综艺":
-			if varietyEmitted >= directMaxVarietyRows || row.EnID == "" {
+			if varietyEmitted >= localMaxVarietyRows || row.EnID == "" {
 				continue
 			}
 			varietyEmitted++
 			for _, site := range c.sites {
 				items := fetchedVariety[varietyKey{entID: row.EnID, site: site}]
 				animeID := row.EnID + ":" + site
-				animeLabel := formatDirectAnime(row.TitleTxt, string(row.Year), row.CatName, site)
+				animeLabel := formatLocalAnime(row.TitleTxt, string(row.Year), row.CatName, site)
 				label := platformLabel(site)
 				for _, item := range items {
-					id, ok := directEpisodeID(site, item.URL)
+					id, ok := localEpisodeID(site, item.URL)
 					if !ok {
 						continue
 					}
@@ -442,7 +461,7 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 	return episodes, nil
 }
 
-func (p *directProvider) fetchDetailEpisodes(ctx context.Context, cat, entID, site string, targetEp int) []string {
+func (p *localProvider) fetchDetailEpisodes(ctx context.Context, cat, entID, site string, targetEp int) []string {
 	start, end := 1, detailEpisodeBatchSize
 	if targetEp > detailEpisodeBatchSize {
 		start = ((targetEp-1)/detailEpisodeBatchSize)*detailEpisodeBatchSize + 1
@@ -488,8 +507,8 @@ type varietyEpisode struct {
 	Duration flexString `json:"duration"`
 }
 
-func (p *directProvider) fetchVarietyEpisodes(ctx context.Context, entID, site string, years []string, fallbackYear string, inline []varietyEpisode) []varietyEpisode {
-	queryYears := make([]string, 0, directMaxVarietyYears)
+func (p *localProvider) fetchVarietyEpisodes(ctx context.Context, entID, site string, years []string, fallbackYear string, inline []varietyEpisode) []varietyEpisode {
+	queryYears := make([]string, 0, localMaxVarietyYears)
 	yearSeen := map[string]bool{}
 	for _, y := range years {
 		y = strings.TrimSpace(y)
@@ -498,7 +517,7 @@ func (p *directProvider) fetchVarietyEpisodes(ctx context.Context, entID, site s
 		}
 		yearSeen[y] = true
 		queryYears = append(queryYears, y)
-		if len(queryYears) == directMaxVarietyYears {
+		if len(queryYears) == localMaxVarietyYears {
 			break
 		}
 	}
@@ -544,7 +563,7 @@ func (p *directProvider) fetchVarietyEpisodes(ctx context.Context, entID, site s
 	return normalizeVarietyEpisodes(site, collected)
 }
 
-func (p *directProvider) fetchVarietyDetailYear(ctx context.Context, entID, site, year string) []varietyEpisode {
+func (p *localProvider) fetchVarietyDetailYear(ctx context.Context, entID, site, year string) []varietyEpisode {
 	detailURL := fmt.Sprintf("%s/v1/detail?cat=3&id=%s&site=%s",
 		strings.TrimRight(p.endpoints.web360, "/"),
 		url.QueryEscape(entID), url.QueryEscape(site))
@@ -577,7 +596,7 @@ func normalizeVarietyEpisodes(site string, raw []varietyEpisode) []varietyEpisod
 	seen := make(map[string]bool, len(raw))
 	ranked := make([]rankedEpisode, 0, len(raw))
 	for _, item := range raw {
-		id, ok := directEpisodeID(site, item.URL)
+		id, ok := localEpisodeID(site, item.URL)
 		if !ok || seen[id] {
 			continue
 		}
@@ -653,7 +672,7 @@ func formatVarietyEpisodeName(item varietyEpisode) string {
 	return name + " " + period
 }
 
-func (p *directProvider) Comments(ctx context.Context, id string) ([]Comment, error) {
+func (p *localProvider) Comments(ctx context.Context, id string) ([]Comment, error) {
 	if !validID(id) {
 		return nil, fmt.Errorf("弹幕分集 ID 无效")
 	}
@@ -685,11 +704,11 @@ func (p *directProvider) Comments(ctx context.Context, id string) ([]Comment, er
 		}
 		return p.bilibiliComments(ctx, parts[1], parts[2])
 	default:
-		return nil, fmt.Errorf("不支持的内置弹幕分集 ID")
+		return nil, fmt.Errorf("旧弹幕源已清除，请重新匹配弹幕")
 	}
 }
 
-func (p *directProvider) tencentComments(ctx context.Context, vid string) ([]Comment, error) {
+func (p *localProvider) tencentComments(ctx context.Context, vid string) ([]Comment, error) {
 	baseURL := fmt.Sprintf("%s/barrage/base/%s", strings.TrimRight(p.endpoints.qqBarrage, "/"), url.PathEscape(vid))
 	body, err := p.get(ctx, baseURL, nil)
 	if err != nil {
@@ -772,7 +791,7 @@ func (p *directProvider) tencentComments(ctx context.Context, vid string) ([]Com
 	})
 }
 
-func (p *directProvider) iqiyiComments(ctx context.Context, tvid string) ([]Comment, error) {
+func (p *localProvider) iqiyiComments(ctx context.Context, tvid string) ([]Comment, error) {
 	infoURL := fmt.Sprintf("%s/video/video/baseinfo/%s", strings.TrimRight(p.endpoints.iqiyiInfo, "/"), url.PathEscape(tvid))
 	body, err := p.get(ctx, infoURL, nil)
 	if err != nil {
@@ -865,7 +884,7 @@ func parseIqiyiBulletXML(data []byte) ([]Comment, error) {
 	return out, nil
 }
 
-func (p *directProvider) mangoComments(ctx context.Context, cid, vid string) ([]Comment, error) {
+func (p *localProvider) mangoComments(ctx context.Context, cid, vid string) ([]Comment, error) {
 	infoURL := fmt.Sprintf("%s/video/info?cid=%s&vid=%s",
 		strings.TrimRight(p.endpoints.mgtvInfo, "/"), url.QueryEscape(cid), url.QueryEscape(vid))
 	body, err := p.get(ctx, infoURL, nil)
@@ -962,7 +981,7 @@ func (p *directProvider) mangoComments(ctx context.Context, cid, vid string) ([]
 	})
 }
 
-func (p *directProvider) bilibiliComments(ctx context.Context, kind, value string) ([]Comment, error) {
+func (p *localProvider) bilibiliComments(ctx context.Context, kind, value string) ([]Comment, error) {
 	var cid int64
 	switch kind {
 	case "ep":
@@ -1054,7 +1073,7 @@ type youkuDanmuMsg struct {
 	Sign   string `json:"sign,omitempty"`
 }
 
-func (p *directProvider) youkuComments(ctx context.Context, vid string) ([]Comment, error) {
+func (p *localProvider) youkuComments(ctx context.Context, vid string) ([]Comment, error) {
 	var (
 		tk, tkEnc             string
 		tokenErr, durationErr error
@@ -1096,7 +1115,7 @@ func (p *directProvider) youkuComments(ctx context.Context, vid string) ([]Comme
 	return p.youkuProbeComments(ctx, vid, tk, tkEnc)
 }
 
-func (p *directProvider) youkuProbeComments(ctx context.Context, vid, tk, tkEnc string) ([]Comment, error) {
+func (p *localProvider) youkuProbeComments(ctx context.Context, vid, tk, tkEnc string) ([]Comment, error) {
 	var (
 		all       []Comment
 		firstErr  error
@@ -1108,7 +1127,7 @@ func (p *directProvider) youkuProbeComments(ctx context.Context, vid, tk, tkEnc 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		segCtx, cancel := context.WithTimeout(ctx, directSegmentTimeout)
+		segCtx, cancel := context.WithTimeout(ctx, localSegmentTimeout)
 		items, err := p.youkuFetchWindow(segCtx, vid, i*youkuWindowMinutes, youkuWindowMinutes, tk, tkEnc)
 		cancel()
 		if err != nil {
@@ -1138,7 +1157,7 @@ func (p *directProvider) youkuProbeComments(ctx context.Context, vid, tk, tkEnc 
 	return finalizeComments(all), nil
 }
 
-func (p *directProvider) youkuAcquireToken(ctx context.Context) (tk, tkEnc string, err error) {
+func (p *localProvider) youkuAcquireToken(ctx context.Context) (tk, tkEnc string, err error) {
 	u := fmt.Sprintf("%s/h5/mopen.youku.danmu.list/1.0/?jsv=2.5.1&appKey=%s&t=%d&sign=0&api=mopen.youku.danmu.list&v=1.0&type=originaljson&dataType=jsonp&data=%%7B%%7D",
 		strings.TrimRight(p.endpoints.youkuBarrage, "/"), youkuAppKey, time.Now().UnixMilli())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -1168,7 +1187,7 @@ func (p *directProvider) youkuAcquireToken(ctx context.Context) (tk, tkEnc strin
 	return tk, tkEnc, nil
 }
 
-func (p *directProvider) youkuDuration(ctx context.Context, vid string) int {
+func (p *localProvider) youkuDuration(ctx context.Context, vid string) int {
 	pageURL := fmt.Sprintf("%s/v_show/id_%s.html", strings.TrimRight(p.endpoints.youkuShow, "/"), url.PathEscape(vid))
 	body, err := p.get(ctx, pageURL, nil)
 	if err != nil {
@@ -1185,7 +1204,7 @@ func (p *directProvider) youkuDuration(ctx context.Context, vid string) int {
 	return int(math.Ceil(sec))
 }
 
-func (p *directProvider) youkuFetchWindow(ctx context.Context, vid string, mat, mcount int, tk, tkEnc string) ([]Comment, error) {
+func (p *localProvider) youkuFetchWindow(ctx context.Context, vid string, mat, mcount int, tk, tkEnc string) ([]Comment, error) {
 	nowMS := time.Now().UnixMilli()
 	msg := youkuDanmuMsg{
 		PID:    0,
@@ -1334,7 +1353,7 @@ func md5Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (p *directProvider) postForm(ctx context.Context, rawURL, formBody string, extraHeaders map[string]string) ([]byte, error) {
+func (p *localProvider) postForm(ctx context.Context, rawURL, formBody string, extraHeaders map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, strings.NewReader(formBody))
 	if err != nil {
 		return nil, fmt.Errorf("弹幕请求地址无效")
@@ -1344,7 +1363,7 @@ func (p *directProvider) postForm(ctx context.Context, rawURL, formBody string, 
 	return p.fetch(req, extraHeaders)
 }
 
-func (p *directProvider) get(ctx context.Context, rawURL string, extraHeaders map[string]string) ([]byte, error) {
+func (p *localProvider) get(ctx context.Context, rawURL string, extraHeaders map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("弹幕请求地址无效")
@@ -1353,8 +1372,8 @@ func (p *directProvider) get(ctx context.Context, rawURL string, extraHeaders ma
 	return p.fetch(req, extraHeaders)
 }
 
-func (p *directProvider) doHTTP(req *http.Request, extraHeaders map[string]string) (*http.Response, error) {
-	req.Header.Set("User-Agent", directUserAgent)
+func (p *localProvider) doHTTP(req *http.Request, extraHeaders map[string]string) (*http.Response, error) {
+	req.Header.Set("User-Agent", localUserAgent)
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
 	}
@@ -1369,7 +1388,7 @@ func (p *directProvider) doHTTP(req *http.Request, extraHeaders map[string]strin
 	return response, nil
 }
 
-func (p *directProvider) fetch(req *http.Request, extraHeaders map[string]string) ([]byte, error) {
+func (p *localProvider) fetch(req *http.Request, extraHeaders map[string]string) ([]byte, error) {
 	response, err := p.doHTTP(req, extraHeaders)
 	if err != nil {
 		return nil, err
@@ -1468,16 +1487,16 @@ func parallelMap[T, R any](ctx context.Context, items []T, maxWorkers int, fn fu
 	return out
 }
 
-func (p *directProvider) fetchSegments(ctx context.Context, urls []string, fetch func(context.Context, string) ([]Comment, error)) ([]Comment, error) {
-	return p.fetchSegmentsWithWorkers(ctx, urls, directSegmentWorkers, fetch)
+func (p *localProvider) fetchSegments(ctx context.Context, urls []string, fetch func(context.Context, string) ([]Comment, error)) ([]Comment, error) {
+	return p.fetchSegmentsWithWorkers(ctx, urls, localSegmentWorkers, fetch)
 }
 
-func (p *directProvider) fetchSegmentsWithWorkers(ctx context.Context, urls []string, maxWorkers int, fetch func(context.Context, string) ([]Comment, error)) ([]Comment, error) {
+func (p *localProvider) fetchSegmentsWithWorkers(ctx context.Context, urls []string, maxWorkers int, fetch func(context.Context, string) ([]Comment, error)) ([]Comment, error) {
 	if len(urls) == 0 {
 		return nil, nil
 	}
 	res := parallelMap(ctx, urls, maxWorkers, func(target string) ([]Comment, error) {
-		segCtx, cancel := context.WithTimeout(ctx, directSegmentTimeout)
+		segCtx, cancel := context.WithTimeout(ctx, localSegmentTimeout)
 		defer cancel()
 		return fetch(segCtx, target)
 	})
@@ -1535,7 +1554,7 @@ var (
 	directSafeTokenRe     = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
 )
 
-func directEpisodeID(site, rawURL string) (string, bool) {
+func localEpisodeID(site, rawURL string) (string, bool) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return "", false
@@ -1654,7 +1673,7 @@ func ParseChineseInt(raw string) (int, bool) {
 	return total, total > 0
 }
 
-func normalizeDirectTitle(s string) string {
+func normalizeLocalTitle(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.Trim(s, "《》")
 	s = NormalizeSeasonTitle(s)

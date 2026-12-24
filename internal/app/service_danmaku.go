@@ -13,12 +13,11 @@ import (
 // danmakuPreferences JSON field names (cmd/xiaomu/danmaku.go) under
 // the danmaku. prefix; danmaku.enabled already existed. Values go
 // through Get/SetSetting; rendering stays with the player layer.
-// DefaultDanmakuAPIAddress is shown in settings as the danmaku
-// service address in effect when the user has not set one: the
-// public danmu_api-compatible instance (see docs/danmaku.md). It
-// can be replaced with a self-hosted service; clearing the field
-// restores it.
-const DefaultDanmakuAPIAddress = danmaku.DefaultAPIAddress
+// The sole built-in danmaku source is the local aggregator inside
+// the app (danmu_api style, no external server; see
+// docs/danmaku.md). SettingDanmakuAPI optionally overrides it with
+// a user-configured Dandanplay-compatible service; empty means
+// the built-in local source.
 
 const (
 	SettingDanmakuAPI             = "danmaku.api"
@@ -157,17 +156,24 @@ func (s *Service) DanmakuLoadSource(ctx context.Context, address string) ([]danm
 }
 
 // DanmakuAPIAddressValid reports whether a settings value is an
-// acceptable Dandanplay-compatible service address (empty restores
-// the default public instance).
+// acceptable Dandanplay-compatible service address (empty selects
+// the built-in local aggregator).
 func DanmakuAPIAddressValid(address string) bool {
 	return danmaku.ValidateAddress(address)
 }
 
+// IsLegacyDanmakuAddress reports whether a stored address is the
+// removed legacy built-in source (cleared on sight, never used).
+func IsLegacyDanmakuAddress(address string) bool {
+	return danmaku.IsLegacyBuiltinAddress(address)
+}
+
 // danmakuClient builds the danmaku client for one call, honoring
 // the optional custom service address (danmaku.api setting; empty
-// selects the default public danmu_api-compatible instance merged
-// with the built-in direct provider, either side failing silently).
-// Tests inject s.newDanmaku.
+// selects the built-in local aggregator). A stored address from
+// the removed legacy built-in source is migrated away: cleared
+// from settings and never contacted again. Tests inject
+// s.newDanmaku.
 func (s *Service) danmakuClient() (danmakuSource, error) {
 	if s.newDanmaku != nil {
 		return s.newDanmaku()
@@ -177,6 +183,10 @@ func (s *Service) danmakuClient() (danmakuSource, error) {
 		var api string
 		if ok, err := s.store.GetSetting(SettingDanmakuAPI, &api); err == nil && ok {
 			address = api
+		}
+		if danmaku.IsLegacyBuiltinAddress(address) {
+			_ = s.store.SetSetting(SettingDanmakuAPI, "")
+			address = ""
 		}
 	}
 	return danmaku.NewClient(address)

@@ -110,71 +110,41 @@ func TestClientSearchEpisodeParameter(t *testing.T) {
 	}
 }
 
-func TestClientUsesPublicDefault(t *testing.T) {
-	for _, address := range []string{"", " \t", DefaultAPIAddress, DefaultAPIAddress + "/"} {
+func TestClientUsesLocalBuiltin(t *testing.T) {
+	for _, address := range []string{"", " \t", legacyBuiltinAddresses[0], legacyBuiltinAddresses[0] + "/"} {
 		client, err := NewClient(address)
-		if err != nil || client.direct == nil || client.base == nil {
-			t.Fatalf("default client = %+v, err=%v", client, err)
-		}
-		if got := client.base.String(); got != DefaultAPIAddress+"/api/v2" {
-			t.Fatalf("default base = %s", got)
+		if err != nil || client.local == nil || client.base != nil {
+			t.Fatalf("local builtin client = %+v, err=%v", client, err)
 		}
 	}
-	if !ValidateAddress("") || !ValidateAddress(DefaultAPIAddress) || ValidateAddress("ftp://example.com") {
+	if !IsLegacyBuiltinAddress(legacyBuiltinAddresses[0]+"/") || IsLegacyBuiltinAddress("https://example.com") {
+		t.Fatal("legacy address detection mismatch")
+	}
+	if !ValidateAddress("") || ValidateAddress("ftp://example.com") {
 		t.Fatal("address validation mismatch")
 	}
 }
 
-// Default mode merges the aggregated API with the direct provider;
-// either side failing is silent while the other answers.
-func TestClientMergedSearchAndSilentFallback(t *testing.T) {
-	newMerged := func(t *testing.T, apiOK bool) *Client {
-		t.Helper()
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/api/v2/search/anime":
-				if !apiOK {
-					w.WriteHeader(http.StatusBadGateway)
-					return
-				}
-				io.WriteString(w, `{"errorCode":0,"animes":[{"animeId":7,"animeTitle":"示例电影【imgo】"}]}`)
-			case "/api/v2/search/episodes":
-				w.WriteHeader(http.StatusBadGateway)
-			case "/api/v2/bangumi/7":
-				io.WriteString(w, `{"errorCode":0,"bangumi":{"animeId":7,"animeTitle":"示例电影【imgo】","episodes":[{"episodeId":9001,"episodeTitle":"正片"}]}}`)
-			case "/api/v2/comment/9001":
-				io.WriteString(w, `{"errorCode":0,"comments":[{"p":"1.5,1,16777215,user","m":"聚合弹幕"}]}`)
-			case "/index":
-				io.WriteString(w, `{"code":0,"data":{"longData":{"rows":[{"en_id":"movie1","titleTxt":"示例电影","year":2023,"cat_name":"电影","playlinks":{"imgo":"https://example.com/b/123456/654321.html"}}]}}}`)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		t.Cleanup(server.Close)
-		base, err := parseBase(server.URL)
-		if err != nil {
-			t.Fatal(err)
+// The local aggregator is the sole built-in source: search and
+// comments go to the platforms directly, never to a remote
+// danmaku server, and duplicate candidates are removed.
+func TestClientLocalSearchAndComments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index":
+			io.WriteString(w, `{"code":0,"data":{"longData":{"rows":[{"en_id":"movie1","titleTxt":"示例电影","year":2023,"cat_name":"电影","playlinks":{"imgo":"https://example.com/b/123456/654321.html"}},{"en_id":"movie1","titleTxt":"示例电影","year":2023,"cat_name":"电影","playlinks":{"imgo":"https://example.com/b/123456/654321.html"}}]}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		return &Client{
-			base:   base,
-			direct: &directProvider{http: server.Client(), endpoints: directEndpoints{so360: server.URL, web360: server.URL}},
-			HTTP:   server.Client(),
-		}
+	}))
+	defer server.Close()
+	client := &Client{
+		local: &localProvider{http: server.Client(), endpoints: localEndpoints{so360: server.URL, web360: server.URL}},
+		HTTP:  server.Client(),
 	}
-
-	client := newMerged(t, true)
 	episodes, err := client.Search(context.Background(), "示例电影", "")
-	if err != nil || len(episodes) != 2 || episodes[0].ID != "api:9001" || episodes[0].AnimeID != "api:7" || episodes[1].ID != "imgo:123456:654321" {
-		t.Fatalf("merged search = %+v, %v", episodes, err)
-	}
-	comments, err := client.Comments(context.Background(), episodes[0].ID)
-	if err != nil || len(comments) != 1 || comments[0].Text != "聚合弹幕" || comments[0].Color != 0xffffff {
-		t.Fatalf("merged comments = %+v, %v", comments, err)
-	}
-
-	episodes, err = newMerged(t, false).Search(context.Background(), "示例电影", "")
 	if err != nil || len(episodes) != 1 || episodes[0].ID != "imgo:123456:654321" {
-		t.Fatalf("silent fallback = %+v, %v", episodes, err)
+		t.Fatalf("local search = %+v, %v", episodes, err)
 	}
 }
 

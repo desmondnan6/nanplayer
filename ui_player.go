@@ -2292,7 +2292,7 @@ func (s *shell) danmakuMatchBody(p *playerState, landscape bool) {
 	if suggested {
 		status = "已自动匹配 " + danmakuSourceLabel(*p.dmSuggested)
 	}
-	if status != "" && status != danmakuStatusText(app.DanmakuCandidates, 0, nil) {
+	if status != "" {
 		ui.Row().Key("danmaku-match-status").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(7, 10), style.Background(style.RGBA(255, 255, 255, 0.06)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.09)), style.Radius(12), style.Margin(0, 0, 6, 0)).Children(func() {
 			iconBox(22, colText, iconDanmaku)
 			ui.Text(status).Style(style.FontSize(12.5), style.TextColor(colText), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2))

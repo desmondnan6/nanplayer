@@ -17,29 +17,39 @@ import (
 
 const maxResponseBytes = 16 << 20
 
-// DefaultAPIAddress is the built-in Dandanplay-compatible danmaku
-// service used when the user has not configured one: a public,
-// anonymously accessible instance of the open-source
-// huangxd-/danmu_api aggregator (multi-platform). It is a danmaku
-// service only, never a media source; see docs/danmaku.md for the
-// source record. Public instances can disappear without notice, so
-// the address is user-editable in settings (a self-hosted danmu_api
-// can replace it) and the built-in direct provider stays as a
-// silent fallback alongside it.
-const DefaultAPIAddress = "https://danmaku-api.152468.xyz"
+// legacyBuiltinAddresses are danmaku service addresses earlier
+// versions shipped as the built-in default (a third-party public
+// instance). They are recognised only so stored configuration can
+// be migrated away from them; they are never contacted again. The
+// sole built-in source is now the local aggregator below, a Go
+// reimplementation of the huangxd-/danmu_api aggregation approach
+// (search platforms, fetch their danmaku directly) running inside
+// the app with no external danmaku server. See docs/danmaku.md.
+var legacyBuiltinAddresses = []string{"https://danmaku-api.152468.xyz"}
 
-// apiEpisodePrefix namespaces episode/anime IDs from the compatible
-// API when its results are merged with the direct provider's, whose
-// IDs already carry a platform prefix (qq:, qiyi:, ...). Comments
-// routes on it; it never reaches the wire.
+// IsLegacyBuiltinAddress reports whether address is a removed
+// built-in danmaku service address from an earlier version.
+func IsLegacyBuiltinAddress(address string) bool {
+	address = strings.TrimRight(strings.TrimSpace(address), "/")
+	for _, legacy := range legacyBuiltinAddresses {
+		if address == legacy {
+			return true
+		}
+	}
+	return false
+}
+
+// apiEpisodePrefix namespaces episode IDs stored by earlier
+// versions, which merged a remote API with the local provider.
+// Comments strips it; it never reaches the wire.
 const apiEpisodePrefix = "api:"
 
 // maxBangumiLookups bounds the per-anime episode-list fetches after a
 // search/anime hit, so a broad keyword cannot fan out unboundedly.
 const maxBangumiLookups = 12
 
-// Episode is a selectable search result from the built-in direct provider or a
-// Dandanplay-compatible service.
+// Episode is a selectable search result from the built-in local
+// aggregator or a user-configured Dandanplay-compatible service.
 type Episode struct {
 	ID      string
 	AnimeID string
@@ -47,16 +57,16 @@ type Episode struct {
 	Name    string
 }
 
-// Client fetches danmaku from a Dandanplay-compatible service
-// (danmu_api style: search/anime, bangumi, comment) and/or the
-// built-in direct provider. With no configured address both run:
-// the aggregated API is primary, direct results merge in, and one
-// side failing never blocks the other. A user-configured address is
-// used on its own, exactly as configured.
+// Client fetches danmaku from the built-in local aggregator
+// (danmu_api style, running in-app: it searches the platforms and
+// fetches their danmaku directly, no external danmaku server), or
+// from a user-configured Dandanplay-compatible service
+// (search/anime, bangumi, comment) when one is set. Exactly one
+// source runs; results are never merged across sources.
 type Client struct {
-	base   *url.URL
-	direct *directProvider
-	HTTP   *http.Client
+	base  *url.URL
+	local *localProvider
+	HTTP  *http.Client
 }
 
 var sharedTransport = sync.OnceValue(func() http.RoundTripper {
@@ -71,17 +81,13 @@ func newHTTPClient() *http.Client {
 
 // NewClient accepts a Dandanplay-compatible service root or its /api/v2 address,
 // including a path prefix (a danmu_api token prefix works the same way).
-// An empty address, or the default public instance, selects that
-// instance plus the built-in direct provider as a merged fallback.
+// An empty address, or a removed legacy built-in address, selects
+// the built-in local aggregator.
 func NewClient(address string) (*Client, error) {
 	httpClient := newHTTPClient()
 	address = strings.TrimSpace(address)
-	if address == "" || strings.TrimRight(address, "/") == DefaultAPIAddress {
-		base, err := parseBase(DefaultAPIAddress)
-		if err != nil {
-			return nil, err
-		}
-		return &Client{base: base, direct: newDirectProvider(httpClient), HTTP: httpClient}, nil
+	if address == "" || IsLegacyBuiltinAddress(address) {
+		return &Client{local: newLocalProvider(httpClient), HTTP: httpClient}, nil
 	}
 	base, err := parseBase(address)
 	if err != nil {
@@ -103,8 +109,8 @@ func parseBase(address string) (*url.URL, error) {
 }
 
 // ValidateAddress reports whether address is an acceptable
-// Dandanplay-compatible service address. Empty means the default
-// public instance and is valid.
+// Dandanplay-compatible service address. Empty means the built-in
+// local aggregator and is valid.
 func ValidateAddress(address string) bool {
 	address = strings.TrimSpace(address)
 	if address == "" {
@@ -117,55 +123,10 @@ func ValidateAddress(address string) bool {
 // Search finds episodes by title and an optional episode number. IDs may be
 // numbers or strings across services.
 func (c *Client) Search(ctx context.Context, title, episode string) ([]Episode, error) {
-	if c.base == nil {
-		return c.direct.Search(ctx, title, episode)
+	if c.local != nil {
+		return c.local.Search(ctx, title, episode)
 	}
-	if c.direct == nil {
-		return c.searchAPI(ctx, title, episode)
-	}
-	// Default mode: aggregated API + direct provider concurrently.
-	// Either side failing or finding nothing is silent as long as
-	// the other side answers; playback is never blocked on danmaku.
-	type result struct {
-		episodes []Episode
-		err      error
-	}
-	apiCh := make(chan result, 1)
-	directCh := make(chan result, 1)
-	go func() {
-		episodes, err := c.searchAPI(ctx, title, episode)
-		apiCh <- result{episodes, err}
-	}()
-	go func() {
-		episodes, err := c.direct.Search(ctx, title, episode)
-		directCh <- result{episodes, err}
-	}()
-	api, direct := <-apiCh, <-directCh
-	if api.err != nil && direct.err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, api.err
-	}
-	merged := make([]Episode, 0, len(api.episodes)+len(direct.episodes))
-	seen := make(map[string]bool, len(api.episodes)+len(direct.episodes))
-	for _, ep := range api.episodes {
-		ep.ID = apiEpisodePrefix + ep.ID
-		if ep.AnimeID != "" {
-			ep.AnimeID = apiEpisodePrefix + ep.AnimeID
-		}
-		if !seen[ep.ID] {
-			seen[ep.ID] = true
-			merged = append(merged, ep)
-		}
-	}
-	for _, ep := range direct.episodes {
-		if !seen[ep.ID] {
-			seen[ep.ID] = true
-			merged = append(merged, ep)
-		}
-	}
-	return merged, nil
+	return c.searchAPI(ctx, title, episode)
 }
 
 // searchAPI is the danmu_api / Dandanplay flow: search/anime by
@@ -398,17 +359,17 @@ func Load(ctx context.Context, address string) ([]Comment, error) {
 	return Parse(data)
 }
 
-// Comments downloads all timed comments for an episode:
-// comment/{episodeId} on the compatible API (Dandanplay JSON
-// comments, p=time,mode,color,user / m=text), or the direct
-// provider for its platform-prefixed IDs.
+// Comments downloads all timed comments for an episode: from the
+// local aggregator for its platform-prefixed IDs, or
+// comment/{episodeId} on the configured compatible API
+// (Dandanplay JSON comments, p=time,mode,color,user / m=text).
 func (c *Client) Comments(ctx context.Context, id string) ([]Comment, error) {
-	if raw, ok := strings.CutPrefix(id, apiEpisodePrefix); ok && c.base != nil {
-		id = raw
-	} else if c.direct != nil && isDirectID(id) {
-		return c.direct.Comments(ctx, id)
-	} else if c.base == nil {
-		return c.direct.Comments(ctx, id)
+	if c.local != nil {
+		return c.local.Comments(ctx, id)
+	}
+	id = strings.TrimPrefix(id, apiEpisodePrefix)
+	if isLocalID(id) {
+		return nil, fmt.Errorf("旧弹幕源已清除，请重新匹配弹幕")
 	}
 	if !validID(id) {
 		return nil, fmt.Errorf("弹幕分集 ID 无效")
@@ -427,7 +388,7 @@ func (c *Client) Comments(ctx context.Context, id string) ([]Comment, error) {
 	return Parse(data)
 }
 
-func isDirectID(id string) bool {
+func isLocalID(id string) bool {
 	for _, prefix := range []string{"qq:", "qiyi:", "youku:", "imgo:", "bili:"} {
 		if strings.HasPrefix(id, prefix) {
 			return true

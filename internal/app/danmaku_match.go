@@ -33,6 +33,10 @@ var (
 	danmakuProviderSuffix  = regexp.MustCompile(`(?i)\s*【[^】]+】\s*from\s+[a-z0-9_-]+\s*$`)
 	danmakuPlatformSuffix  = regexp.MustCompile(`\s*【([^】]+)】\s*$`)
 	danmakuPlatformPrefix  = regexp.MustCompile(`^\s*【([^】]+)】`)
+	danmakuSeasonArabic    = regexp.MustCompile(`第\s*0*([0-9]+)\s*[季部]`)
+	danmakuSeasonChinese   = regexp.MustCompile(`第\s*([一二三四五六七八九十两百零〇]+)\s*[季部]`)
+	danmakuSeasonTagged    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s0*([0-9]+)(?:[\s._-]*e[0-9]+|[^a-z0-9]|$)`)
+	danmakuSeasonMarker    = regexp.MustCompile(`(?i)\s*(?:第\s*(?:[0-9]+|[一二三四五六七八九十两百零〇]+)\s*[季部]|s[0-9]+)\s*`)
 )
 
 // danmakuSeriesTitle strips platform markers a danmaku service
@@ -176,6 +180,33 @@ func danmakuTitleKey(name string) string {
 	return strings.Join(strings.Fields(store.NameKey(danmaku.NormalizeSeasonTitle(name))), "")
 }
 
+// danmakuSeasonNumber extracts a season/part number from a series
+// title or episode name ("第一季", "第2季", "S01E01"); 0 when absent.
+func danmakuSeasonNumber(name string) int {
+	if parts := danmakuSeasonArabic.FindStringSubmatch(name); len(parts) == 2 {
+		number, _ := strconv.Atoi(parts[1])
+		return number
+	}
+	if parts := danmakuSeasonChinese.FindStringSubmatch(name); len(parts) == 2 {
+		if number, ok := danmaku.ParseChineseInt(parts[1]); ok {
+			return number
+		}
+	}
+	if parts := danmakuSeasonTagged.FindStringSubmatch(name); len(parts) == 2 {
+		number, _ := strconv.Atoi(parts[1])
+		return number
+	}
+	return 0
+}
+
+// danmakuBaseTitleKey compares the work itself with the season
+// marker removed; the season is matched separately, because media
+// servers put it in the episode name ("第1季 第1集") while danmaku
+// candidates put it in the series title ("示例剧 第一季").
+func danmakuBaseTitleKey(name string) string {
+	return danmakuTitleKey(danmakuSeasonMarker.ReplaceAllString(name, " "))
+}
+
 func danmakuExtractYear(raw string) string {
 	if m := danmakuYearSuffix.FindStringSubmatch(raw); len(m) == 2 {
 		return m[1]
@@ -204,7 +235,11 @@ func isFeatureEpisodeName(candidateName, title string) bool {
 // the first result wins; a manual selection's series (preferred)
 // wins for subsequent episodes.
 func matchDanmakuEpisodeWithMeta(episodes []danmaku.Episode, title, detailYear, name string, index int, singleEpisode bool, preferred string) (danmaku.Episode, bool) {
-	key := danmakuTitleKey(danmakuYearSuffix.ReplaceAllString(title, ""))
+	key := danmakuBaseTitleKey(danmakuYearSuffix.ReplaceAllString(title, ""))
+	season := danmakuSeasonNumber(title)
+	if season == 0 {
+		season = danmakuSeasonNumber(name)
+	}
 	number := danmakuNumber(name)
 	dateKey := danmakuDateKey(name)
 	partTag := danmakuPartTag(name)
@@ -214,6 +249,7 @@ func matchDanmakuEpisodeWithMeta(episodes []danmaku.Episode, title, detailYear, 
 		series   string
 		year     string
 		platform string
+		season   int
 	}
 	var matches []matchedCandidate
 	for _, episode := range episodes {
@@ -222,7 +258,14 @@ func matchDanmakuEpisodeWithMeta(episodes []danmaku.Episode, title, detailYear, 
 			if episode.AnimeID != preferred {
 				continue
 			}
-		} else if danmakuTitleKey(danmakuYearSuffix.ReplaceAllString(series, "")) != key {
+		} else if danmakuBaseTitleKey(danmakuYearSuffix.ReplaceAllString(series, "")) != key {
+			continue
+		}
+		candidateSeason := danmakuSeasonNumber(series)
+		if candidateSeason == 0 {
+			candidateSeason = danmakuSeasonNumber(episode.Name)
+		}
+		if season > 0 && candidateSeason > 0 && candidateSeason != season {
 			continue
 		}
 		candidateNumber := danmakuNumber(episode.Name)
@@ -263,7 +306,21 @@ func matchDanmakuEpisodeWithMeta(episodes []danmaku.Episode, title, detailYear, 
 			series:   seriesKey,
 			year:     danmakuExtractYear(series),
 			platform: platform,
+			season:   candidateSeason,
 		})
+	}
+	// An exact-season candidate wins over seasonless listings of the
+	// same work; seasonless ones only match when nothing exact does.
+	if season > 0 && len(matches) > 1 {
+		var exact []matchedCandidate
+		for _, m := range matches {
+			if m.season == season {
+				exact = append(exact, m)
+			}
+		}
+		if len(exact) > 0 {
+			matches = exact
+		}
 	}
 	if len(matches) == 1 {
 		return matches[0].episode, true
