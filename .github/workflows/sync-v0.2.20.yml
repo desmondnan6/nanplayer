@@ -1,0 +1,61 @@
+name: Sync v0.2.20 source
+
+on:
+  push:
+    branches:
+      - sync-v0.2.20
+    paths:
+      - ".github/workflows/sync-v0.2.20.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sync branch
+        uses: actions/checkout@v4
+        with:
+          ref: sync-v0.2.20
+          fetch-depth: 0
+
+      - name: Unpack source onto main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -f nanplayer-source-v0.2.20.zip
+          mkdir -p /tmp/source
+          unzip -q nanplayer-source-v0.2.20.zip -d /tmp/source
+          if [ -d /tmp/source/nanplayer-source-v0.2.20 ]; then
+            SRC=/tmp/source/nanplayer-source-v0.2.20
+          elif [ -d /tmp/source/nanplayer ]; then
+            SRC=/tmp/source/nanplayer
+          else
+            SRC=/tmp/source
+          fi
+          echo "Source root: $SRC"
+          find "$SRC" -maxdepth 2 -type f | sort | head -100
+          test -f "$SRC/pubspec.yaml"
+          grep -E '^version:' "$SRC/pubspec.yaml"
+          git fetch origin main
+          git checkout -B main origin/main
+          rsync -a --delete \
+            --exclude '.git/' \
+            --exclude '.github/workflows/sync-v0.2.20.yml' \
+            --exclude 'nanplayer-source-v0.2.20.zip' \
+            "$SRC"/ ./
+          rm -f nanplayer-source-v0.2.20.zip
+          rm -f .github/workflows/sync-v0.2.20.yml .github/workflows/sync-v0.2.19.yml .github/workflows/sync-v0.2.18.yml .github/workflows/tag-v0.2.18.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git diff --cached --stat
+          if git diff --cached --quiet; then
+            echo "No source changes to commit."
+            exit 0
+          fi
+          git commit -m "NanPlayer v0.2.20 更新地址改新用户名+启动更新弹窗"
+          git push origin main
