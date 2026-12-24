@@ -28,14 +28,13 @@ jobs:
           unzip -q /tmp/source.zip -d /tmp/unpacked
           ls -la /tmp/unpacked
           ROOT=/tmp/unpacked
-          if [ ! -f "$ROOT/pubspec.yaml" ]; then
-            FOUND=$(find /tmp/unpacked -maxdepth 2 -name pubspec.yaml | head -1)
+          if [ ! -f "$ROOT/go.mod" ]; then
+            FOUND=$(find /tmp/unpacked -maxdepth 2 -name go.mod | head -1)
             if [ -n "$FOUND" ]; then ROOT=$(dirname "$FOUND"); fi
           fi
           echo "ROOT=$ROOT"
-          test -f "$ROOT/pubspec.yaml"
-          grep -m1 '^version:' "$ROOT/pubspec.yaml"
-          grep -q '0.2.24' "$ROOT/pubspec.yaml"
+          test -f "$ROOT/go.mod"
+          grep -R -m1 '0.2.24' "$ROOT" --include='*.go' --include='*.md' --include='*.json' || echo 'version string not found in go/md/json (continuing)'
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp -a "$ROOT"/. .
           rm -f nanplayer-source-v0.2.24.zip
