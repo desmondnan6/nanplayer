@@ -113,6 +113,12 @@ func (s *shell) loadMediaServers(m *mediaState) {
 			s.serversRead = true
 			s.serversLoaded = true
 			library.servers = rows
+			if library.accountID == 0 && s.svc != nil {
+				var saved int64
+				if found, err := s.svc.GetSetting(currentAccountKey, &saved); err == nil && found {
+					library.accountID = saved
+				}
+			}
 			keep := false
 			for _, row := range rows {
 				if row.ID == library.accountID {
@@ -131,6 +137,20 @@ func (s *shell) loadMediaServers(m *mediaState) {
 
 func (s *shell) activeMedia(m *mediaState) bool {
 	return s.media == m || &s.private == m
+}
+
+const currentAccountKey = "media.currentAccountID"
+
+// setCurrentAccount switches the current server and remembers it, so
+// reopening the app returns to the same server instead of the first.
+func (s *shell) setCurrentAccount(id int64) {
+	s.private.resetAccount()
+	s.private.accountID = id
+	if s.svc != nil {
+		go logging.Guard("setCurrentAccount", func() {
+			_ = s.svc.SetSetting(currentAccountKey, id)
+		})
+	}
 }
 
 func (m *mediaState) resetAccount() {
@@ -288,8 +308,7 @@ func (s *shell) mediaServerRow(m *mediaState, row store.MediaServer) {
 	})
 	card.OnClick(s.action(func() {
 		if m.accountID != row.ID {
-			m.resetAccount()
-			m.accountID = row.ID
+			s.setCurrentAccount(row.ID)
 			s.reloadHomeMedia()
 		}
 		s.tab = tabHome

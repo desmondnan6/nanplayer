@@ -127,8 +127,7 @@ func (s *shell) libraryCards(m *mediaState) []libraryCard {
 			current: m.accountID == row.ID,
 			onClick: func() {
 				if m.accountID != row.ID {
-					m.resetAccount()
-					m.accountID = row.ID
+					s.setCurrentAccount(row.ID)
 					s.reloadHomeMedia()
 				}
 				s.tab = tabHome
