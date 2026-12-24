@@ -1,0 +1,61 @@
+name: Sync v0.2.24 source
+
+on:
+  push:
+    branches: [sync-v0.2.24]
+    paths: ['nanplayer-source-v0.2.24.zip']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Fetch zip from sync branch
+        run: |
+          git fetch origin sync-v0.2.24
+          git show origin/sync-v0.2.24:nanplayer-source-v0.2.24.zip > /tmp/source.zip
+          ls -lh /tmp/source.zip
+      - name: Unpack over main
+        run: |
+          rm -rf /tmp/unpacked && mkdir -p /tmp/unpacked
+          unzip -q /tmp/source.zip -d /tmp/unpacked
+          ls -la /tmp/unpacked
+          ROOT=/tmp/unpacked
+          if [ ! -f "$ROOT/pubspec.yaml" ]; then
+            FOUND=$(find /tmp/unpacked -maxdepth 2 -name pubspec.yaml | head -1)
+            if [ -n "$FOUND" ]; then ROOT=$(dirname "$FOUND"); fi
+          fi
+          echo "ROOT=$ROOT"
+          test -f "$ROOT/pubspec.yaml"
+          grep -m1 '^version:' "$ROOT/pubspec.yaml"
+          grep -q '0.2.24' "$ROOT/pubspec.yaml"
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$ROOT"/. .
+          rm -f nanplayer-source-v0.2.24.zip
+          ls -la
+      - name: Commit and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short | head -100
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "NanPlayer v0.2.24 更新下载加国内镜像通道"
+            git push origin main
+          fi
+          if git ls-remote --tags origin refs/tags/v0.2.24 | grep -q .; then
+            echo "Tag v0.2.24 already exists on remote"
+          else
+            git tag v0.2.24
+            git push origin v0.2.24
+          fi
