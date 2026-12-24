@@ -112,6 +112,7 @@ func downloadRelease(ctx context.Context, rawURL, dest string, progress func(wri
 		transport = http.DefaultTransport
 	}
 	client := &http.Client{Transport: releaseTransport{transport}, CheckRedirect: releaseRedirect(v)}
+	sources = orderSources(ctx, transport, sources)
 	var err error
 	for _, prefix := range sources {
 		if ctx.Err() != nil {
@@ -127,6 +128,44 @@ func downloadRelease(ctx context.Context, rawURL, dest string, progress func(wri
 		}
 	}
 	return err
+}
+
+// orderSources probes github.com briefly: reachable (proxy on or
+// overseas) keeps direct sources first; unreachable (mainland, no
+// proxy) puts the mirrors first so the download does not burn a
+// long timeout on every direct source.
+var probeGitHub = true
+
+func orderSources(ctx context.Context, transport http.RoundTripper, sources []string) []string {
+	var mirrors, direct []string
+	for _, s := range sources {
+		isMirror := false
+		for _, m := range mirrorPrefixes {
+			if strings.HasPrefix(s, m) {
+				isMirror = true
+			}
+		}
+		if isMirror {
+			mirrors = append(mirrors, s)
+		} else {
+			direct = append(direct, s)
+		}
+	}
+	if len(mirrors) == 0 || len(direct) == 0 || !probeGitHub {
+		return sources
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, "https://github.com/", nil)
+	if err != nil {
+		return sources
+	}
+	resp, err := (&http.Client{Transport: transport}).Do(req)
+	if err != nil {
+		return append(mirrors, direct...)
+	}
+	resp.Body.Close()
+	return sources
 }
 
 // The two download domains are routers only. Reject direct responses before

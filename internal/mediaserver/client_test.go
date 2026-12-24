@@ -62,7 +62,7 @@ func TestConnectJellyfinCamelCaseAndStaticPlay(t *testing.T) {
 			io.WriteString(w, `{"serverName":"示例库","version":"10.10.0","productName":"Jellyfin Server","id":"server-1"}`)
 		case r.URL.Path == "/Users/AuthenticateByName" && r.Method == http.MethodPost:
 			auth := r.Header.Get("Authorization")
-			if !strings.HasPrefix(auth, "MediaBrowser ") || !strings.Contains(auth, `Device="NanPlayer"`) {
+			if !strings.HasPrefix(auth, "MediaBrowser ") || !strings.Contains(auth, `Device="Android"`) {
 				t.Errorf("jellyfin auth = %q", auth)
 			}
 			if r.Header.Get("X-Emby-Token") != "" {
@@ -169,7 +169,7 @@ func TestConnectEmbyPascalCase(t *testing.T) {
 			io.WriteString(w, `{"ServerName":"Emby 示例","Version":"4.8.8.0","ProductName":"Emby Server","Id":"emb-1"}`)
 		case "/Users/AuthenticateByName":
 			auth := r.Header.Get("X-Emby-Authorization")
-			if !strings.HasPrefix(auth, "Emby ") || !strings.Contains(auth, `Client="NanPlayer"`) || !strings.Contains(auth, `Device="NanPlayer"`) {
+			if !strings.HasPrefix(auth, "Emby ") || !strings.Contains(auth, `Client="Emby for Android"`) || !strings.Contains(auth, `Device="Android"`) {
 				t.Errorf("emby auth = %q", auth)
 			}
 			if r.Header.Get("X-Emby-Token") != "" {
@@ -757,6 +757,50 @@ func TestLibrariesPreserveServerCategoriesAndOrder(t *testing.T) {
 		if libraries[i].Name != want {
 			t.Fatalf("library %d = %q, want %q", i, libraries[i].Name, want)
 		}
+	}
+}
+
+func TestLibrariesEmbyFallsBackToUserViewsNotAdminRoute(t *testing.T) {
+	var sawAdmin bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/viewer/Views":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "Access denied")
+		case "/UserViews":
+			if r.URL.Query().Get("UserId") != "viewer" {
+				t.Errorf("UserViews query = %s", r.URL.RawQuery)
+			}
+			fmt.Fprint(w, `{"Items":[{"Id":"lib1","Name":"电影","Type":"CollectionFolder","CollectionType":"movies"}]}`)
+		case "/Library/MediaFolders":
+			sawAdmin = true
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	libraries, err := Libraries(t.Context(), Session{
+		BaseURL: server.URL, Product: ProductEmby, UserID: "viewer", AccessToken: "test-token",
+	})
+	if err != nil || len(libraries) != 1 || libraries[0].Name != "电影" || sawAdmin {
+		t.Fatalf("libraries = %+v, err = %v, sawAdmin = %v", libraries, err, sawAdmin)
+	}
+}
+
+func TestLibrariesEmbyReportsOriginalViewsError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, "Access token is invalid or expired.")
+	}))
+	defer server.Close()
+	_, err := Libraries(t.Context(), Session{
+		BaseURL: server.URL, Product: ProductEmby, UserID: "viewer", AccessToken: "test-token",
+	})
+	if err == nil || !strings.Contains(err.Error(), "/Users/viewer/Views") ||
+		!strings.Contains(err.Error(), "Access token is invalid") ||
+		strings.Contains(err.Error(), "MediaFolders") {
+		t.Fatalf("error = %v, want original Views 403 with server reason", err)
 	}
 }
 

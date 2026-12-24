@@ -21,6 +21,7 @@ import (
 func TestMain(m *testing.M) {
 	secrets.RegisterPlatform(func() secrets.Store { return secrets.NewMemory() })
 	checksumRetryDelay = 0
+	probeGitHub = false
 	os.Exit(m.Run())
 }
 

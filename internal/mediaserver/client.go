@@ -68,9 +68,9 @@ import (
 )
 
 const (
-	clientName    = "NanPlayer"
-	clientVersion = "1"
-	deviceName    = "NanPlayer"
+	clientName    = "Emby for Android"
+	clientVersion = "4.9.0.42"
+	deviceName    = "Android"
 	pageLimit     = 40
 	bodyLimit     = 4 << 20
 )
@@ -650,6 +650,16 @@ func Libraries(ctx context.Context, s Session) ([]Item, error) {
 		path = "/UserViews"
 	}
 	items, _, _, err := c.items(ctx, s, path, nil)
+	if err != nil && s.Product == ProductEmby {
+		// Newer Emby also serves the user-scoped /UserViews route.
+		// Never fall back to /Library/MediaFolders: that is an
+		// admin-only endpoint, so a normal account always gets 403
+		// there and it masks the real Views error.
+		q := url.Values{"UserId": {s.UserID}}
+		if alt, _, _, altErr := c.items(ctx, s, "/UserViews", q); altErr == nil {
+			items, err = alt, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1493,8 +1503,8 @@ func AuthHeaders(s Session) map[string]string {
 		if id := cleanHeaderValue(s.DeviceID); id != "" {
 			h["X-Plex-Client-Identifier"] = id
 		}
-		h["X-Plex-Product"] = clientName
-		h["X-Plex-Device-Name"] = deviceName
+		h["X-Plex-Product"] = "NanPlayer"
+		h["X-Plex-Device-Name"] = "NanPlayer"
 		h["X-Plex-Version"] = clientVersion
 	default:
 		h["Authorization"] = jellyfinAuthorization(s.DeviceID, token)
@@ -2400,6 +2410,8 @@ func (c *Client) doFinal(ctx context.Context, s Session, method, path string, qu
 	for k, v := range AuthHeaders(s) {
 		req.Header.Set(k, v)
 	}
+	// Some Emby servers 403 Go's default User-Agent.
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if resp != nil {
@@ -2426,8 +2438,21 @@ func (c *Client) doFinal(ctx context.Context, s Session, method, path string, qu
 	if exceeded {
 		return "", errors.New("服务器响应过大")
 	}
-	if s.BaseURL != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+	if s.BaseURL != "" && resp.StatusCode == http.StatusUnauthorized {
 		return "", ErrUnauthorized
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		// 403 is not an expired login: some servers forbid specific
+		// routes (e.g. /Users/{id}/Views) for restricted accounts.
+		// Keep the server's own reason so a screenshot is decisive.
+		reason := strings.Join(strings.Fields(string(data)), " ")
+		if len(reason) > 120 {
+			reason = reason[:120]
+		}
+		if reason != "" && !strings.HasPrefix(reason, "<") {
+			return "", fmt.Errorf("服务器拒绝访问（HTTP 403）：%s（%s）", path, reason)
+		}
+		return "", fmt.Errorf("服务器拒绝访问（HTTP 403）：%s", path)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", httpStatusError{code: resp.StatusCode}

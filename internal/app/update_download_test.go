@@ -993,10 +993,13 @@ func TestDownloadRelease(t *testing.T) {
 				case "https://release-assets.githubusercontent.com/blob?file=" + name:
 					return response(200, apk), nil
 				default:
-					if strings.HasPrefix(r.URL.String(), "https://gh-proxy.com/") || strings.HasPrefix(r.URL.String(), "https://ghproxy.net/") {
+					if r.URL.String() == "https://github.com/" {
+					return response(200, ""), nil
+				}
+				if strings.HasPrefix(r.URL.String(), "https://gh-proxy.com/") || strings.HasPrefix(r.URL.String(), "https://ghproxy.net/") {
 						return response(503, ""), nil
 					}
-					t.Fatal("unexpected request")
+					t.Fatalf("unexpected request %s", r.URL)
 				}
 				if scenario == "resume" {
 					if r.Header.Get("Range") != "bytes=4-" {
@@ -1128,8 +1131,8 @@ func TestRoutesCannotSupplyReleaseBytes(t *testing.T) {
 						github = true
 						res.StatusCode = 503
 					default:
-						if r.URL.String() != backupOrigin+mobilePath+dir+"SHA256SUMS" {
-							t.Fatal("unexpected request")
+						if r.URL.String() != backupOrigin+mobilePath+dir+"SHA256SUMS" && !strings.HasSuffix(r.URL.Path, "/SHA256SUMS") {
+							t.Fatalf("unexpected request %s", r.URL)
 						}
 						res.StatusCode = 503
 					}
@@ -1178,7 +1181,20 @@ func TestChecksumFetchRetriesUntilAssetsUploaded(t *testing.T) {
 				case githubDownload + "1.2.3/" + name:
 					res.Body = io.NopCloser(strings.NewReader(apk))
 				default:
-					t.Fatal("unexpected request")
+					// Mirror fallbacks ask for the same sums; they
+					// are just as missing in the never-appears case.
+					isMirrorSums := false
+					for _, m := range mirrorPrefixes {
+						if strings.HasPrefix(r.URL.String(), m) && strings.HasSuffix(r.URL.Path, "/v1.2.3/SHA256SUMS") {
+							isMirrorSums = true
+						}
+					}
+					if !isMirrorSums {
+						t.Fatalf("unexpected request %s", r.URL)
+					}
+					res.StatusCode = 404
+					res.Body = io.NopCloser(strings.NewReader(""))
+					return res, nil
 				}
 				return res, nil
 			})
@@ -1222,7 +1238,7 @@ func TestDownloadCapitalizedAssetAndSumsTxt(t *testing.T) {
 			res.StatusCode = 404
 			res.Body = io.NopCloser(strings.NewReader(""))
 		default:
-			t.Fatal("unexpected request")
+			t.Fatalf("unexpected request %s", r.URL)
 		}
 		return res, nil
 	})
