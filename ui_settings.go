@@ -838,8 +838,7 @@ func (s *shell) finishStartupUpdateCheck(info app.UpdateInfo, err error, prompte
 	if prompted != "" {
 		s.settings.updatePrompted = prompted
 	}
-	if !info.HasUpdate || !info.HasPackage || info.LatestVersion == "" ||
-		info.LatestVersion == s.settings.updatePrompted {
+	if !info.HasUpdate || !info.HasPackage || info.LatestVersion == "" {
 		s.settings.updatePending = false
 		return
 	}
@@ -865,8 +864,7 @@ func (s *shell) maybeShowUpdatePopup() {
 		return
 	}
 	info := s.settings.update
-	if info == nil || !info.HasUpdate || !info.HasPackage || info.LatestVersion == "" ||
-		info.LatestVersion == s.settings.updatePrompted {
+	if info == nil || !info.HasUpdate || !info.HasPackage || info.LatestVersion == "" {
 		s.settings.updatePending = false
 		return
 	}
@@ -896,7 +894,7 @@ func (s *shell) updateSheet() {
 				s.startUpdateDownload(info, inApp)
 			}
 		}))
-		ghostButton("稍后").OnClick(s.action(s.dismissUpdateSheet))
+		ghostButton("忽略").OnClick(s.action(s.dismissUpdateSheet))
 		if s.settings.notice != "" {
 			ui.Text(s.settings.notice).Style(style.FontSize(13), style.TextColor(colAccentLt), style.LineHeight(1.5))
 		}
