@@ -40,6 +40,15 @@ var errNotAPK = errors.New("update download: not an apk")
 
 var errUpdateUnavailable = errors.New("update download: asset unavailable")
 
+// Mainland networks often cannot reach github.com directly, so the
+// same Release asset is also tried through public GitHub proxies.
+// The SHA256SUMS check still gates installation, so a proxy cannot
+// substitute a different APK.
+var mirrorPrefixes = []string{
+	"https://gh-proxy.com/",
+	"https://ghproxy.net/",
+}
+
 func installerVersion(rawURL, prefix, suffix string) string {
 	tail, ok := strings.CutPrefix(rawURL, prefix)
 	v, name, found := strings.Cut(tail, "/")
@@ -63,7 +72,13 @@ func apkSources(rawURL string) (string, string, []string) {
 		if v := installerVersion(rawURL, prefix, ".apk"); v != "" {
 			// Preserve the published filename's case (a release once
 			// shipped NanPlayer-vX.apk); mirrors use the same name.
-			return v, path.Base(strings.TrimPrefix(rawURL, prefix)), sources[i:]
+			// Mainland mirrors go last: only tried when every direct
+			// source is unreachable.
+			out := append([]string{}, sources[i:]...)
+			for _, m := range mirrorPrefixes {
+				out = append(out, m+githubDownload)
+			}
+			return v, path.Base(strings.TrimPrefix(rawURL, prefix)), out
 		}
 	}
 	return "", "", nil
@@ -135,10 +150,10 @@ func (t releaseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func releaseRedirect(v string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		u := req.URL
-		if len(via) > 2 || req.Response.StatusCode != http.StatusFound || u.Scheme != "https" || u.User != nil || u.Fragment != "" {
+		if len(via) > 3 || req.Response.StatusCode != http.StatusFound || u.Scheme != "https" || u.User != nil || u.Fragment != "" {
 			return http.ErrUseLastResponse
 		}
-		file := v + "/" + path.Base(via[0].URL.Path)
+		file := v + "/" + path.Base(via[len(via)-1].URL.Path)
 		from := via[len(via)-1].URL.String()
 		switch from {
 		case primaryOrigin + mobilePath + file, backupOrigin + mobilePath + file:
@@ -149,6 +164,16 @@ func releaseRedirect(v string) func(*http.Request, []*http.Request) error {
 		case githubDownload + file:
 			if u.Host == "release-assets.githubusercontent.com" || u.Host == "objects.githubusercontent.com" {
 				return nil
+			}
+		default:
+			for _, m := range mirrorPrefixes {
+				if from == m+githubDownload+file {
+					// Proxy may serve directly (no redirect) or hop
+					// to GitHub's signed CDN; both are checksum-gated.
+					if u.Host == "release-assets.githubusercontent.com" || u.Host == "objects.githubusercontent.com" || strings.HasPrefix(u.String(), m) {
+						return nil
+					}
+				}
 			}
 		}
 		return http.ErrUseLastResponse

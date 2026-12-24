@@ -21,7 +21,7 @@ import (
 )
 
 func TestDirectAPK(t *testing.T) {
-	ok := "https://github.com/xu619231923-hash/nanplayer/releases/download/v0.0.5/nanplayer-v0.0.5.apk"
+	ok := "https://github.com/desmondnan6/nanplayer/releases/download/v0.0.5/nanplayer-v0.0.5.apk"
 	if !DirectAPK(ok) {
 		t.Fatalf("DirectAPK(%q) = false", ok)
 	}
@@ -891,7 +891,7 @@ func TestDownloadRelease(t *testing.T) {
 	const base = primaryOrigin + "/mobile/v1.2.3/"
 	const backup = backupOrigin + "/mobile/v1.2.3/"
 	const cnb = githubDownload + "1.2.3/"
-	const github = "https://github.com/xu619231923-hash/nanplayer/releases/download/v1.2.3/"
+	const github = "https://github.com/desmondnan6/nanplayer/releases/download/v1.2.3/"
 	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(apk)), name)
 	for _, scenario := range []string{"bad sums", "github cdn", "backup", "changed digest", "wrong version", "wrong file", "301", "cdn", "bad redirect", "bad checksum", "manifest offline", "resume", "cancel", "signed error"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -993,6 +993,9 @@ func TestDownloadRelease(t *testing.T) {
 				case "https://release-assets.githubusercontent.com/blob?file=" + name:
 					return response(200, apk), nil
 				default:
+					if strings.HasPrefix(r.URL.String(), "https://gh-proxy.com/") || strings.HasPrefix(r.URL.String(), "https://ghproxy.net/") {
+						return response(503, ""), nil
+					}
 					t.Fatal("unexpected request")
 				}
 				if scenario == "resume" {

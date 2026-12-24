@@ -221,9 +221,9 @@ func TestCompareVersions(t *testing.T) {
 
 func manifestFixture(v string) string {
 	return fmt.Sprintf(`{"version":"%[1]s","notes":"stable","assets":[
-        {"name":"nanplayer-v%[1]s.apk","url":"https://raw.githubusercontent.com/xu619231923-hash/nanplayer/main/mobile/v%[1]s/nanplayer-v%[1]s.apk"},
-        {"name":"nanplayer-v%[1]s.ipa","url":"https://raw.githubusercontent.com/xu619231923-hash/nanplayer/main/mobile/v%[1]s/nanplayer-v%[1]s.ipa"},
-        {"name":"SHA256SUMS","url":"https://raw.githubusercontent.com/xu619231923-hash/nanplayer/main/mobile/v%[1]s/SHA256SUMS"}]}`, v)
+        {"name":"nanplayer-v%[1]s.apk","url":"https://raw.githubusercontent.com/desmondnan6/nanplayer/main/mobile/v%[1]s/nanplayer-v%[1]s.apk"},
+        {"name":"nanplayer-v%[1]s.ipa","url":"https://raw.githubusercontent.com/desmondnan6/nanplayer/main/mobile/v%[1]s/nanplayer-v%[1]s.ipa"},
+        {"name":"SHA256SUMS","url":"https://raw.githubusercontent.com/desmondnan6/nanplayer/main/mobile/v%[1]s/SHA256SUMS"}]}`, v)
 }
 
 func TestManifestValidation(t *testing.T) {
@@ -260,10 +260,10 @@ func TestManifestSelection(t *testing.T) {
 	next := bumpVersion(v)
 	stable := manifestFixture(v)
 	official := fmt.Sprintf(`[{"tag_name":"v%[1]s","body":"official","assets":[
-        {"name":"nanplayer-v%[1]s.apk","browser_download_url":"https://github.com/xu619231923-hash/nanplayer/releases/download/v%[1]s/nanplayer-v%[1]s.apk"},
-        {"name":"nanplayer-v%[1]s.ipa","browser_download_url":"https://github.com/xu619231923-hash/nanplayer/releases/download/v%[1]s/nanplayer-v%[1]s.ipa"}]}]`, v)
+        {"name":"nanplayer-v%[1]s.apk","browser_download_url":"https://github.com/desmondnan6/nanplayer/releases/download/v%[1]s/nanplayer-v%[1]s.apk"},
+        {"name":"nanplayer-v%[1]s.ipa","browser_download_url":"https://github.com/desmondnan6/nanplayer/releases/download/v%[1]s/nanplayer-v%[1]s.ipa"}]}]`, v)
 	sameBeta := strings.Replace(official, `"body"`, `"prerelease":true,"body"`, 1)
-	beta := fmt.Sprintf(`[{"tag_name":"v%[1]s","prerelease":true,"assets":[{"name":"nanplayer-v%[1]s.apk","browser_download_url":"https://github.com/xu619231923-hash/nanplayer/releases/download/v%[1]s/nanplayer-v%[1]s.apk"}]},`, next) + official[1:]
+	beta := fmt.Sprintf(`[{"tag_name":"v%[1]s","prerelease":true,"assets":[{"name":"nanplayer-v%[1]s.apk","browser_download_url":"https://github.com/desmondnan6/nanplayer/releases/download/v%[1]s/nanplayer-v%[1]s.apk"}]},`, next) + official[1:]
 	apk := "/mobile/v" + v + "/nanplayer-v" + v + ".apk"
 	ipa := "/mobile/v" + v + "/nanplayer-v" + v + ".ipa"
 	for _, tc := range []struct {
