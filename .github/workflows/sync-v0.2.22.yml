@@ -19,16 +19,17 @@ jobs:
           set -eux
           test -f nanplayer-source-v0.2.22.zip
           unzip -l nanplayer-source-v0.2.22.zip | head -100
-          mkdir -p /tmp/src && unzip -oq nanplayer-source-v0.2.22.zip -d /tmp/src
+          rm -rf /tmp/src && mkdir -p /tmp/src && unzip -oq nanplayer-source-v0.2.22.zip -d /tmp/src
           ls -la /tmp/src
-          if [ ! -f /tmp/src/pubspec.yaml ]; then
-            inner=$(find /tmp/src -maxdepth 2 -name pubspec.yaml | head -1)
+          if [ ! -f /tmp/src/mygo.json ]; then
+            inner=$(find /tmp/src -maxdepth 2 -name mygo.json | head -1)
             test -n "$inner"
-            mv $(dirname "$inner")/* /tmp/src/ 2>/dev/null || true
-            mv $(dirname "$inner")/.[!.]* /tmp/src/ 2>/dev/null || true
+            d=$(dirname "$inner")
+            mv "$d"/* /tmp/src/ 2>/dev/null || true
+            mv "$d"/.[!.]* /tmp/src/ 2>/dev/null || true
           fi
-          test -f /tmp/src/pubspec.yaml
-          grep -E '^version:' /tmp/src/pubspec.yaml
+          test -f /tmp/src/mygo.json
+          grep -n '0.2.22' /tmp/src/mygo.json /tmp/src/internal/app/service_update.go
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main
