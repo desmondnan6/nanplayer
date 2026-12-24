@@ -1,0 +1,61 @@
+name: sync-v0.2.18
+
+on:
+  push:
+    branches: [sync-v0.2.18]
+    paths: ['.github/workflows/sync-v0.2.18.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unpack source zip onto main
+        run: |
+          set -euo pipefail
+          test -f nanplayer-source-v0.2.18.zip
+          rm -rf /tmp/nanplayer-src
+          mkdir -p /tmp/nanplayer-src
+          unzip -q nanplayer-source-v0.2.18.zip -d /tmp/nanplayer-src
+          rm -rf /tmp/nanplayer-src/__MACOSX
+          SRC=/tmp/nanplayer-src
+          if [ ! -f "$SRC/mygo.json" ]; then
+            count=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d | wc -l)
+            if [ "$count" -eq 1 ]; then
+              inner=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d)
+              if [ -f "$inner/mygo.json" ]; then SRC="$inner"; fi
+            fi
+          fi
+          echo "Source root: $SRC"
+          ls -la "$SRC"
+          test -f "$SRC/mygo.json"
+          grep -E '"version"[[:space:]]*:[[:space:]]*"0\.2\.18"' "$SRC/mygo.json"
+          rm -f "$SRC/nanplayer-source-v0.2.18.zip"
+          rm -f "$SRC/.github/workflows/sync-v0.2.18.yml"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          if [ -f "$SRC/.github/workflows/release.yml" ]; then
+            rsync -a --delete --exclude '.git' "$SRC"/ ./
+          else
+            echo "Zip has no release.yml; preserving existing .github"
+            rsync -a --delete --exclude '.git' --exclude '.github' "$SRC"/ ./
+          fi
+          rm -f nanplayer-source-v0.2.18.zip .github/workflows/sync-v0.2.18.yml
+          grep -E '"version"[[:space:]]*:[[:space:]]*"0\.2\.18"' mygo.json
+          test -f .github/workflows/release.yml
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then
+            echo "No changes to sync" >&2
+            exit 1
+          fi
+          git commit -m "NanPlayer v0.2.18 首页轮播改热播电影电视剧"
+          git push origin main
