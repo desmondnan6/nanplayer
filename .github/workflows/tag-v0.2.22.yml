@@ -1,0 +1,25 @@
+name: Tag v0.2.22
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Verify version and create tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          grep -E '^version:' pubspec.yaml
+          grep -E '^version: 0.2.22' pubspec.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse v0.2.22 >/dev/null 2>&1; then echo "tag exists"; else git tag -a v0.2.22 -m "NanPlayer v0.2.22"; git push origin v0.2.22; fi
+          gh workflow run release.yml --ref v0.2.22 -f tag=v0.2.22
