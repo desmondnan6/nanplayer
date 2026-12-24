@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  actions: write
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -14,13 +15,13 @@ jobs:
         with:
           ref: sync-v0.2.22
           fetch-depth: 0
-      - name: Unpack source zip onto main
+      - name: Unpack source zip onto main, tag and dispatch release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
           test -f nanplayer-source-v0.2.22.zip
-          unzip -l nanplayer-source-v0.2.22.zip | head -100
           rm -rf /tmp/src && mkdir -p /tmp/src && unzip -oq nanplayer-source-v0.2.22.zip -d /tmp/src
-          ls -la /tmp/src
           if [ ! -f /tmp/src/mygo.json ]; then
             inner=$(find /tmp/src -maxdepth 2 -name mygo.json | head -1)
             test -n "$inner"
@@ -32,7 +33,7 @@ jobs:
           grep -n '0.2.22' /tmp/src/mygo.json /tmp/src/internal/app/service_update.go
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
+          git fetch origin main --tags
           git checkout -B main origin/main
           rsync -a --delete --exclude='.git/' --exclude='.github/workflows/sync-v0.2.22.yml' --exclude='.github/workflows/tag-v0.2.22.yml' --exclude='nanplayer-source-v0.2.22.zip' /tmp/src/ ./
           rm -f nanplayer-source-v0.2.22.zip .github/workflows/sync-v0.2.22.yml .github/workflows/tag-v0.2.22.yml
@@ -40,3 +41,6 @@ jobs:
           git status --short
           git commit -m "NanPlayer v0.2.22 更新弹窗每次打开提示+忽略按钮" || echo "nothing to commit"
           git push origin main
+          grep -n '0.2.22' mygo.json internal/app/service_update.go
+          if git rev-parse v0.2.22 >/dev/null 2>&1; then echo "tag exists"; else git tag -a v0.2.22 -m "NanPlayer v0.2.22"; git push origin v0.2.22; fi
+          gh workflow run release.yml --ref v0.2.22 -f tag=v0.2.22
