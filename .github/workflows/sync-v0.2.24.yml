@@ -3,7 +3,6 @@ name: Sync v0.2.24 source
 on:
   push:
     branches: [sync-v0.2.24]
-    paths: ['nanplayer-source-v0.2.24.zip']
   workflow_dispatch:
 
 permissions:
