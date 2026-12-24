@@ -1,0 +1,39 @@
+name: tag-v0.2.18
+
+on:
+  push:
+    branches: [sync-v0.2.18]
+    paths: ['.github/workflows/tag-v0.2.18.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Create v0.2.18 tag and dispatch Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          grep -E '"version"[[:space:]]*:[[:space:]]*"0\.2\.18"' mygo.json
+          git log -1 --format='%H %s'
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags origin
+          if git rev-parse -q --verify refs/tags/v0.2.18 >/dev/null; then
+            test "$(git rev-list -n 1 v0.2.18)" = "$(git rev-parse HEAD)"
+            echo "Tag v0.2.18 already points at main HEAD"
+          else
+            git tag -a v0.2.18 -m "NanPlayer v0.2.18"
+            git push origin v0.2.18
+          fi
+          sleep 5
+          gh workflow run release.yml --repo "${{ github.repository }}" --ref v0.2.18 -f tag=v0.2.18
