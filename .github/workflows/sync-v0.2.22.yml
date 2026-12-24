@@ -1,0 +1,41 @@
+name: Sync v0.2.22 source
+on:
+  push:
+    branches: [sync-v0.2.22]
+    paths: ["nanplayer-source-v0.2.22.zip", ".github/workflows/sync-v0.2.22.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: sync-v0.2.22
+          fetch-depth: 0
+      - name: Unpack source zip onto main
+        run: |
+          set -eux
+          test -f nanplayer-source-v0.2.22.zip
+          unzip -l nanplayer-source-v0.2.22.zip | head -100
+          mkdir -p /tmp/src && unzip -oq nanplayer-source-v0.2.22.zip -d /tmp/src
+          ls -la /tmp/src
+          if [ ! -f /tmp/src/pubspec.yaml ]; then
+            inner=$(find /tmp/src -maxdepth 2 -name pubspec.yaml | head -1)
+            test -n "$inner"
+            mv $(dirname "$inner")/* /tmp/src/ 2>/dev/null || true
+            mv $(dirname "$inner")/.[!.]* /tmp/src/ 2>/dev/null || true
+          fi
+          test -f /tmp/src/pubspec.yaml
+          grep -E '^version:' /tmp/src/pubspec.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          rsync -a --delete --exclude='.git/' --exclude='.github/workflows/sync-v0.2.22.yml' --exclude='.github/workflows/tag-v0.2.22.yml' --exclude='nanplayer-source-v0.2.22.zip' /tmp/src/ ./
+          rm -f nanplayer-source-v0.2.22.zip .github/workflows/sync-v0.2.22.yml .github/workflows/tag-v0.2.22.yml
+          git add -A
+          git status --short
+          git commit -m "NanPlayer v0.2.22 更新弹窗每次打开提示+忽略按钮" || echo "nothing to commit"
+          git push origin main
