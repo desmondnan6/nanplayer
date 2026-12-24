@@ -1,0 +1,43 @@
+name: sync-readme-screenshots
+on:
+  push:
+    branches: [sync-readme-screenshots]
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Unpack README and screenshots to main
+        run: |
+          set -e
+          git fetch origin sync-readme-screenshots
+          git show origin/sync-readme-screenshots:nanplayer-readme-screenshots.zip > /tmp/pkg.zip
+          mkdir -p /tmp/pkg && unzip -o /tmp/pkg.zip -d /tmp/pkg
+          echo "--- zip contents ---"
+          find /tmp/pkg -type f | sort
+          SRC=/tmp/pkg
+          if [ ! -f "$SRC/README.md" ]; then
+            FOUND=$(find /tmp/pkg -maxdepth 2 -name README.md | head -n1)
+            SRC=$(dirname "$FOUND")
+          fi
+          test -f "$SRC/README.md"
+          test -d "$SRC/docs/screenshots"
+          COUNT=$(find "$SRC/docs/screenshots" -type f | wc -l)
+          echo "screenshots count: $COUNT"
+          test "$COUNT" -eq 5
+          cp "$SRC/README.md" README.md
+          mkdir -p docs/screenshots
+          cp -a "$SRC/docs/screenshots/." docs/screenshots/
+          ls -la docs/screenshots/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md docs/screenshots
+          git status --short
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "README 加截图"
+          git push origin main
