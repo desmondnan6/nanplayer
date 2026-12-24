@@ -36,9 +36,9 @@ jobs:
             SRC=/tmp/source
           fi
           echo "Source root: $SRC"
-          find "$SRC" -maxdepth 2 -type f | sort | head -100
-          test -f "$SRC/pubspec.yaml"
-          grep -E '^version:' "$SRC/pubspec.yaml"
+          find "$SRC" -maxdepth 2 -type f | sort | head -100 || true
+          test -f "$SRC/go.mod"
+          grep -E '"version"' "$SRC/mygo.json" || true
           git fetch origin main
           git checkout -B main origin/main
           rsync -a --delete \
