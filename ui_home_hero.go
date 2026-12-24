@@ -1,5 +1,5 @@
 // SenPlayer-style home hero: a full-bleed backdrop carousel over the
-// current server's latest items, a glass server capsule and a lone
+// current server's most-played movies and series, a glass server capsule and a lone
 // heart for favorites, then large continue-watching cards.
 package main
 
@@ -21,39 +21,59 @@ var homeHeroGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 	{At: 1, Color: colBG},
 }}
 
-// homeHeroItems picks the carousel from every library's latest items,
-// round-robin so one library cannot fill the whole carousel, deduped,
-// backdrop-bearing items first within each round. Cap 8 like the
-// reference's dot row.
-func homeHeroItems(libs []homeLibrary) []mediaserver.Item {
+// homeHeroItems picks the carousel: the server's most-played
+// movies and series (popular, hottest first) when available.
+// Fallback is every library's latest items round-robin so one
+// library cannot fill the whole carousel. Either way only Movie
+// and Series titles enter — never single episodes — deduped,
+// artwork-bearing items first, capped at 8 like the reference's
+// dot row.
+func homeHeroItems(popular []mediaserver.Item, libs []homeLibrary) []mediaserver.Item {
 	seen := make(map[string]bool)
 	var out []mediaserver.Item
-	for round := 0; len(out) < 8; round++ {
-		added := false
-		for _, lib := range libs {
-			if round >= len(lib.latest) {
-				continue
-			}
-			item := lib.latest[round]
-			key := item.ID
-			if key == "" {
-				key = item.Name + "|" + item.Year
-			}
-			if item.Name == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, item)
-			added = true
-			if len(out) >= 8 {
-				break
-			}
+	add := func(item mediaserver.Item) bool {
+		if item.Type != "Movie" && item.Type != "Series" {
+			return false
 		}
-		if !added {
+		key := item.ID
+		if key == "" {
+			key = item.Name + "|" + item.Year
+		}
+		if item.Name == "" || seen[key] {
+			return false
+		}
+		seen[key] = true
+		out = append(out, item)
+		return true
+	}
+	for _, item := range popular {
+		add(item)
+		if len(out) >= 8 {
 			break
 		}
 	}
-	// Stable partition: items with a backdrop lead, order otherwise kept.
+	if len(out) == 0 {
+		for round := 0; len(out) < 8; round++ {
+			// Progress means some library still has a round-th item,
+			// even if it was an episode or a duplicate — later
+			// rounds may still hold movies/series.
+			progress := false
+			for _, lib := range libs {
+				if round >= len(lib.latest) {
+					continue
+				}
+				progress = true
+				add(lib.latest[round])
+				if len(out) >= 8 {
+					break
+				}
+			}
+			if !progress {
+				break
+			}
+		}
+	}
+	// Stable partition: items with artwork lead, order otherwise kept.
 	var withArt, without []mediaserver.Item
 	for _, item := range out {
 		if item.ImageURL != "" || item.BackdropURL != "" || item.ThumbURL != "" {
@@ -112,7 +132,7 @@ func (s *shell) homeHero(insets ui.Insets) {
 	if height > 680 {
 		height = 680
 	}
-	items := homeHeroItems(s.home.mediaLibs)
+	items := homeHeroItems(s.home.heroItems, s.home.mediaLibs)
 	hero := ui.Box().Style(style.Width(style.Fill), style.Height(height),
 		style.Background(colBG), style.Overflow(style.Clip), style.NoShrink(true))
 	if len(items) > 0 {
@@ -237,7 +257,7 @@ func (s *shell) homeHero(insets ui.Insets) {
 				ui.Text(s.home.mediaErr).Style(style.FontSize(14), style.TextColor(colAccentLt),
 					style.TextAlign(style.Center))
 			default:
-				ui.Text("这个服务器还没有最新内容。").Style(style.FontSize(14), style.TextColor(colMuted),
+				ui.Text("这个服务器还没有电影或电视剧。").Style(style.FontSize(14), style.TextColor(colMuted),
 					style.TextAlign(style.Center))
 			}
 		})

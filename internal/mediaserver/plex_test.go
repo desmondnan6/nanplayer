@@ -37,7 +37,13 @@ func fakePlex(t *testing.T) *httptest.Server {
 				t.Errorf("container start = %q", r.URL.Query().Get("X-Plex-Container-Start"))
 			}
 			w.Write([]byte(`{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
-				{"ratingKey":"10","key":"/library/metadata/10","type":"movie","title":"示例电影","year":2024,"thumb":"/library/metadata/10/thumb/1","art":"/library/metadata/10/art/1"}]}}`))
+				{"ratingKey":"10","key":"/library/metadata/10","type":"movie","title":"示例电影","year":2024,"viewCount":3,"thumb":"/library/metadata/10/thumb/1","art":"/library/metadata/10/art/1"}]}}`))
+		case "/library/sections/2/all":
+			if r.URL.Query().Get("sort") != "viewCount:desc" {
+				t.Errorf("popular sort = %q", r.URL.Query().Get("sort"))
+			}
+			w.Write([]byte(`{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+				{"ratingKey":"20","key":"/library/metadata/20","type":"show","title":"示例剧","year":2023,"viewCount":9,"thumb":"/library/metadata/20/thumb/1"}]}}`))
 		case "/library/sections/1/recentlyAdded":
 			w.Write([]byte(`{"MediaContainer":{"size":1,"Metadata":[
 				{"ratingKey":"10","type":"movie","title":"示例电影","year":2024,"thumb":"/library/metadata/10/thumb/1"}]}}`))
@@ -118,6 +124,14 @@ func TestPlexConnectBrowseDetailPlayback(t *testing.T) {
 	latest, err := Latest(ctx, sess, libs[0].ID, 12)
 	if err != nil || len(latest) != 1 || latest[0].ID != "10" {
 		t.Fatalf("latest = %+v, %v", latest, err)
+	}
+
+	// Popular merges sections by viewCount: the show (9) beats the
+	// movie (3); movies/series only, no episodes.
+	popular, err := Popular(ctx, sess, 24)
+	if err != nil || len(popular) != 2 || popular[0].ID != "20" || popular[0].Type != "Series" ||
+		popular[0].PlayCount != 9 || popular[1].ID != "10" || popular[1].PlayCount != 3 {
+		t.Fatalf("popular = %+v, %v", popular, err)
 	}
 
 	detail, err := ItemDetail(ctx, sess, "10")

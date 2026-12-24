@@ -862,3 +862,32 @@ func TestItemDetailJellyfinEpisodeParentBackdrop(t *testing.T) {
 		t.Fatalf("missing rating/runtime should stay zero: %+v", detail)
 	}
 }
+
+// Popular is the home carousel source: most-played movies/series
+// only, PlayCount descending, never episodes.
+func TestPopularHotMoviesAndSeries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/Users/viewer/Items" {
+			t.Errorf("popular path = %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("SortBy") != "PlayCount,DatePlayed" || q.Get("SortOrder") != "Descending" ||
+			q.Get("IncludeItemTypes") != "Movie,Series" || q.Get("Recursive") != "true" {
+			t.Errorf("popular query = %s", r.URL.RawQuery)
+		}
+		fmt.Fprint(w, `{"Items":[
+			{"Id":"m1","Name":"热播电影","Type":"Movie","ProductionYear":2024,"UserData":{"PlayCount":9},"ImageTags":{"Primary":"p1"}},
+			{"Id":"s1","Name":"热播剧","Type":"Series","ProductionYear":2023,"UserData":{"PlayCount":7},"ImageTags":{"Primary":"p2"}}
+		],"TotalRecordCount":2}`)
+	}))
+	defer server.Close()
+	items, err := Popular(t.Context(), Session{
+		BaseURL: server.URL, Product: ProductEmby, UserID: "viewer", AccessToken: "test-token",
+	}, 24)
+	if err != nil || len(items) != 2 || items[0].ID != "m1" || items[0].PlayCount != 9 ||
+		items[1].Type != "Series" || items[1].PlayCount != 7 {
+		t.Fatalf("popular = %+v, %v", items, err)
+	}
+}

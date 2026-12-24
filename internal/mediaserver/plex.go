@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -118,6 +119,7 @@ type plexMetadata struct {
 	AudienceRating       float64     `json:"audienceRating"`
 	Duration             int64       `json:"duration"`   // milliseconds
 	ViewOffset           int64       `json:"viewOffset"` // resume point, milliseconds
+	ViewCount            int         `json:"viewCount"`  // play count, for the hot carousel
 	Genre                []plexTag   `json:"Genre"`
 	Director             []plexTag   `json:"Director"`
 	Role                 []plexTag   `json:"Role"`
@@ -253,6 +255,7 @@ func plexMapItem(base string, m plexMetadata) (Item, bool) {
 		}
 	}
 	it.BackdropURL = plexImageURL(base, m.Art)
+	it.PlayCount = m.ViewCount
 	return it, true
 }
 
@@ -393,6 +396,45 @@ func plexLatest(ctx context.Context, s Session, parentID string, limit int) ([]I
 		return nil, err
 	}
 	return plexMapItems(s.BaseURL, raw.MediaContainer.Metadata), nil
+}
+
+// plexPopular merges every movie/show section sorted by viewCount
+// descending (Plex's play count) into one hottest-first list of
+// movies and series only — no episodes in the home carousel.
+func plexPopular(ctx context.Context, s Session, limit int) ([]Item, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 16
+	}
+	libs, err := plexLibraries(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	var out []Item
+	seen := map[string]bool{}
+	for _, lib := range libs {
+		key, ok := strings.CutPrefix(lib.ID, plexLibraryPrefix)
+		if !ok {
+			continue
+		}
+		q := plexContainerQuery(0, limit)
+		q.Set("sort", "viewCount:desc")
+		raw, err := plexGet(ctx, s, "/library/sections/"+url.PathEscape(key)+"/all", q)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range plexMapItems(s.BaseURL, raw.MediaContainer.Metadata) {
+			if (it.Type != "Movie" && it.Type != "Series") || seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			out = append(out, it)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Item) int { return b.PlayCount - a.PlayCount })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func plexSearch(ctx context.Context, s Session, term string, limit int) ([]Item, error) {

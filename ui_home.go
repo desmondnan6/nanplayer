@@ -40,6 +40,11 @@ type homeState struct {
 	mediaErr     string
 	mediaRead    uint64
 	mediaServer  string
+	// heroItems is the carousel source: most-played movies/series
+	// (mediaserver.Popular). Empty when the query failed or the
+	// server has none — homeHeroItems then falls back to the
+	// libraries' latest movies/series.
+	heroItems []mediaserver.Item
 
 	// Server search, across every signed-in server.
 	searchOpen    bool
@@ -83,7 +88,7 @@ func (s *shell) loadHome() {
 					s.media != nil || s.files != nil || s.scan != nil || s.homeSearchActive() {
 					return false
 				}
-				items := homeHeroItems(s.home.mediaLibs)
+				items := homeHeroItems(s.home.heroItems, s.home.mediaLibs)
 				if len(items) <= 1 {
 					return false
 				}
@@ -169,6 +174,7 @@ func (s *shell) ensureHomeMedia() {
 	go logging.Guard("ensureHomeMedia", func() {
 		session, err := s.svc.MediaSession(id)
 		var libs []homeLibrary
+		var hero []mediaserver.Item
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -185,6 +191,10 @@ func (s *shell) ensureHomeMedia() {
 					}
 					libs = append(libs, homeLibrary{library: library, latest: latest})
 				}
+				// Hot carousel: most-played movies/series. A failure
+				// here must not sink the home page — the hero falls
+				// back to latest movies/series.
+				hero, _ = mediaserver.Popular(ctx, session, 24)
 			}
 		}
 		s.update(func() {
@@ -200,6 +210,7 @@ func (s *shell) ensureHomeMedia() {
 			}
 			s.home.mediaSession = session
 			s.home.mediaLibs = libs
+			s.home.heroItems = hero
 			s.home.mediaServer = session.ServerName
 		})
 	})
@@ -211,6 +222,7 @@ func (s *shell) reloadHomeMedia() {
 	s.loadContinueWatching()
 	s.home.mediaLoaded = false
 	s.home.mediaLibs = nil
+	s.home.heroItems = nil
 	s.home.mediaSession = mediaserver.Session{}
 	s.home.heroIndex = 0
 	s.home.searchDone = false

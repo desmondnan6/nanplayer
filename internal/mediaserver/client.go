@@ -181,6 +181,9 @@ type Item struct {
 	// ThumbURL is the item's Thumb image (an episode still), or ""
 	// when the server has none. Never carries the access token.
 	ThumbURL string
+	// PlayCount is the signed-in user's play count from UserData
+	// (Plex viewCount); 0 when never played or not reported.
+	PlayCount int
 }
 
 // Person is one cast or crew entry on an item detail.
@@ -734,6 +737,37 @@ func Latest(ctx context.Context, s Session, parentID string, limit int) ([]Item,
 		path = "/Items/Latest"
 	}
 	items, _, _, err := c.items(ctx, s, path, q)
+	return items, err
+}
+
+// Popular lists the signed-in user's most-played movies and series
+// across the whole server, hottest first — the home hero carousel
+// source. Episodes are excluded on purpose: the carousel shows
+// titles, not single episodes. Emby and Jellyfin both accept
+// SortBy=PlayCount (DatePlayed breaks ties toward recently watched).
+func Popular(ctx context.Context, s Session, limit int) ([]Item, error) {
+	if s.Product == ProductPlex {
+		return plexPopular(ctx, s, limit)
+	}
+	c, err := sessionClient(s)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 16
+	}
+	q := url.Values{
+		"Recursive":        {"true"},
+		"SortBy":           {"PlayCount,DatePlayed"},
+		"SortOrder":        {"Descending"},
+		"Limit":            {strconv.Itoa(limit)},
+		"Fields":           {"ProductionYear,Overview,CommunityRating,CriticRating,OfficialRating,Genres"},
+		"IncludeItemTypes": {"Movie,Series"},
+		"EnableImageTypes": {"Primary,Thumb,Backdrop"},
+		"ImageTypeLimit":   {"1"},
+		"EnableUserData":   {"true"},
+	}
+	items, _, _, err := c.items(ctx, s, userItemsPath(s, "", q), q)
 	return items, err
 }
 
@@ -2201,6 +2235,7 @@ type rawItem struct {
 type rawUserData struct {
 	IsFavorite            bool  `json:"isfavorite"`
 	Played                bool  `json:"played"`
+	PlayCount             int   `json:"playcount"`
 	PlaybackPositionTicks int64 `json:"playbackpositionticks"`
 }
 
@@ -2254,6 +2289,9 @@ func (c *Client) mapItem(raw rawItem) Item {
 		it.Year = strconv.Itoa(raw.ProductionYear)
 	}
 	it.IsFavorite = raw.UserData != nil && raw.UserData.IsFavorite
+	if raw.UserData != nil {
+		it.PlayCount = raw.UserData.PlayCount
+	}
 	it.Overview = strings.TrimSpace(raw.Overview)
 	it.OfficialRating = strings.TrimSpace(raw.OfficialRating)
 	it.Rating = raw.CommunityRating
