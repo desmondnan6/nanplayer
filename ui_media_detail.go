@@ -29,6 +29,7 @@ type mediaDetailState struct {
 	item    mediaserver.Item // seed from the tapped poster, shown while loading
 
 	detail   *mediaserver.Detail
+	localResume float64 // local history position, label fallback
 	episodes []mediaserver.Item
 	busy     bool
 	err      string // detail load failure; the seed still renders
@@ -197,12 +198,17 @@ func (s *shell) loadMediaDetail(d *mediaDetailState) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		detail, err := mediaserver.ItemDetail(ctx, session, item.ID)
+		var localResume float64
+		if s.svc != nil {
+			localResume = s.svc.MediaPosition(session.Product.StorageServerID(session.ServerID), session.UserID, item.ID)
+		}
 		episodes, epErr := detailEpisodes(ctx, session, item)
 		s.update(func() {
 			if s.detail != d || d.read != read {
 				return
 			}
 			d.busy = false
+			d.localResume = localResume
 			if err != nil {
 				d.err = mediaErrorText(err)
 			} else {
@@ -496,10 +502,17 @@ func detailOverviewText(d *mediaDetailState, item mediaserver.Item) string {
 // resumeLabel is the play button text: 继续播放 HH:MM:SS when the
 // server reports a resume point on a playable item.
 func resumeLabel(d *mediaDetailState, item mediaserver.Item) string {
-	if d.detail == nil || !item.Playable || d.detail.ResumeSeconds < 1 {
+	if !item.Playable {
 		return ""
 	}
-	total := int(d.detail.ResumeSeconds)
+	resume := d.localResume
+	if d.detail != nil && d.detail.ResumeSeconds > resume {
+		resume = d.detail.ResumeSeconds
+	}
+	if resume < 1 {
+		return ""
+	}
+	total := int(resume)
 	return fmt.Sprintf("继续播放  %02d:%02d:%02d", total/3600, total%3600/60, total%60)
 }
 

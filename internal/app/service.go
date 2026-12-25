@@ -114,6 +114,20 @@ func (s *Service) ContinueWatchingForAccount(limit int, siteKey, mediaUser strin
 	return s.store.ContinueWatchingHomeForAccount(limit, siteKey, mediaUser)
 }
 
+// MediaPosition returns the locally saved resume position (seconds)
+// for one item on one server account, 0 when none or finished. The
+// detail play button labels this when the server reports no resume.
+func (s *Service) MediaPosition(siteKey, mediaUser, itemID string) float64 {
+	if s.store == nil {
+		return 0
+	}
+	h, err := s.store.MediaHistory(siteKey, mediaUser, itemID)
+	if err != nil || (h.Duration > 0 && h.Position >= h.Duration-store.HistoryEndSlackSeconds) {
+		return 0
+	}
+	return h.Position
+}
+
 // PlaybackHistory returns every media playback record for the record
 // page, newest first, finished titles included.
 func (s *Service) PlaybackHistory(limit int) ([]store.History, error) {
