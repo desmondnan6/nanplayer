@@ -144,7 +144,7 @@ jobs:
     # Intel pool: ARM macOS runners queue-starve (15m cancels); the
     # Intel pool is separate and mygo/Xcode cross-compile arm64 fine.
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -152,10 +152,36 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # mpv master (0.43-dev) Libmpv: render API defaults to
+      # gpu-next/libplacebo, which reshapes Dolby Vision P5 on iOS.
+      # mygo-player's bundled Libmpv (mpv 0.40) cannot. Cached by
+      # script hash + pinned mpv snapshot; only rebuilt when either
+      # changes.
+      - name: Cache mpv-master Libmpv
+        id: libmpv-cache
+        uses: actions/cache@v4
+        with:
+          path: .libmpv-cache
+          key: libmpv-ios-35efcf53d-${{ hashFiles('scripts/libmpv/*.sh') }}
+
+      - name: Build mpv-master Libmpv (iOS device)
+        if: steps.libmpv-cache.outputs.cache-hit != 'true'
+        run: |
+          brew install meson ninja pkg-config autoconf automake libtool
+          mkdir -p .libmpv-cache
+          MPV_REF=35efcf53d IOS_DEVICE_ONLY=1 \
+            bash scripts/libmpv/build-libmpv-ios.sh "$PWD/.libmpv-cache/Libmpv.xcframework.zip"
+          unzip -q .libmpv-cache/Libmpv.xcframework.zip -d .libmpv-cache
+          ls -la .libmpv-cache/Libmpv.xcframework
+
       - name: Build unsigned device IPA
         run: |
           GOBIN="$RUNNER_TEMP" go install github.com/egoist/mygo/cmd/mygo@"$MYGO_VERSION"
           PATH="$RUNNER_TEMP:$PATH" sh scripts/mygo-ios.sh
+          version=$(plutil -extract version raw mygo.json)
+          sh scripts/replace-libmpv-ios.sh \
+            "$PWD/dist/ios-arm64/nanplayer-v$version.ipa" \
+            "$PWD/.libmpv-cache/Libmpv.xcframework"
           ls -la dist/ios-arm64/
 
       - name: Stage IPA
