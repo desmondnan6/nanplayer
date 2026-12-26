@@ -167,7 +167,22 @@ jobs:
       - name: Build mpv-master Libmpv (iOS device)
         if: steps.libmpv-cache.outputs.cache-hit != 'true'
         run: |
-          brew install meson ninja pkg-config autoconf automake libtool
+          # Intel runner 上 brew 无 bottle，源码编译依赖曾耗 1 小时后
+          # python@3.15 brew link 冲突失败。meson/ninja 用 pip wheel，
+          # cmake/pkg-config 用镜像预装；autoconf/automake/libtool
+          # 构建脚本根本不用，不装。
+          python3 -m pip install --break-system-packages --quiet meson ninja \
+            || python3 -m pip install --user --quiet meson ninja
+          export PATH="$HOME/.local/bin:$PATH"
+          for tool in meson ninja cmake pkg-config; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew unlink python@3.15 2>/dev/null || true
+              brew install "$tool" || true
+            fi
+            command -v "$tool" >/dev/null 2>&1 || { echo "missing build tool: $tool" >&2; exit 1; }
+            echo "$tool: $(command -v "$tool")"
+          done
+          meson --version; ninja --version; cmake --version | head -1
           mkdir -p .libmpv-cache
           MPV_REF=35efcf53d IOS_DEVICE_ONLY=1 \
             bash scripts/libmpv/build-libmpv-ios.sh "$PWD/.libmpv-cache/Libmpv.xcframework.zip"
