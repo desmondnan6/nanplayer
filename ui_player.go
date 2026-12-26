@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -101,6 +102,10 @@ type playerState struct {
 	// startup failure.
 	decodeMode       decodeMode
 	softFallbackUsed bool
+	// iOS mpv retry ladder index (ui_player_iosfallback.go) and the last
+	// engine's sanitized log tail for the failure screen.
+	iosAttempt int
+	playDiag   string
 	// 顺序播放 / 片头片尾 prefs, loaded at launch, toggled in the
 	// playback menu and persisted.
 	autoNext         bool
@@ -549,6 +554,8 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	// intro/outro auto-skip, even if the last one fell back.
 	softRetry := p.softFallbackUsed
 	p.softFallbackUsed = false
+	p.iosAttempt = 0
+	p.playDiag = ""
 	p.autoSkippedTo = 0
 	p.introSkipDone = false
 	p.subAutoDone = false
@@ -642,14 +649,37 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		} else if st.Error != "" && !p.vp.Ready {
 			if !system && p.opened != nil && !s.playbackInactive {
 				play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+				if video, ok := player.(*mpvVideo); ok {
+					if diag := video.diagText(); diag != "" {
+						p.playDiag = diag
+					}
+				}
 				player.Destroy()
 				p.player = nil
+				// iOS: walk the mpv variant ladder (直连/软解/零拷贝)
+				// before the system player, which cannot play
+				// MKV/P5 at all. See ui_player_iosfallback.go.
+				if runtime.GOOS == "ios" && isMPVVideo(player) {
+					variants := iosMPVVariants(p.decodeMode, p.live)
+					for p.iosAttempt+1 < len(variants) {
+						p.iosAttempt++
+						next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, variants[p.iosAttempt])
+						if err == nil && isMPVVideo(next) {
+							s.attachEngine(p, next, play)
+							s.refresh()
+							return
+						}
+						if next != nil {
+							next.Destroy()
+						}
+					}
+				}
 				// Hardware decoding failed to start: retry once in
 				// software (hwdec=no) before the system player.
 				// libmpv already falls back per stream for codecs
 				// the hardware cannot take; this covers decoder
 				// init failures that kill the whole file.
-				if isMPVVideo(player) && p.decodeMode != decodeSoftware && !p.softFallbackUsed {
+				if runtime.GOOS != "ios" && isMPVVideo(player) && p.decodeMode != decodeSoftware && !p.softFallbackUsed {
 					p.softFallbackUsed = true
 					if soft, err := openPlayerVideo(win, p.opened.URL, play, p.live, decodeSoftware); err == nil {
 						s.attachEngine(p, soft, play)
@@ -1282,10 +1312,16 @@ func (s *shell) playerStageNotice(p *playerState) {
 		message := p.openErr
 		if p.opening {
 			message = "正在打开…"
+		} else if message == "" && p.vp.Error != "" {
+			message = p.vp.Error
 		} else if message == "" {
 			message = "播放失败，检查网络后重试"
 		}
-		ui.Text(message).Style(style.FontSize(15), style.TextColor(colText), style.TextAlign(style.Center), style.MaxLines(2))
+		ui.Text(message).Style(style.FontSize(15), style.TextColor(colText), style.TextAlign(style.Center), style.MaxLines(3))
+		if !p.opening && p.playDiag != "" {
+			// Sanitized mpv log tail: screenshot-readable diagnosis.
+			ui.Text(p.playDiag).Style(style.FontSize(11), style.TextColor(colMuted), style.TextAlign(style.Center), style.MaxLines(6))
+		}
 		if !p.opening {
 			ui.Button("重试").OnClick(s.action(func() {
 				if p.needsSourceDetail {

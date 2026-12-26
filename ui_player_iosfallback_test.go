@@ -1,0 +1,61 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	mpv "github.com/arixbit/mygo-player"
+)
+
+func TestIOSMPVVariants(t *testing.T) {
+	auto := iosMPVVariants(decodeAuto, false)
+	if len(auto) != 4 || auto[0].hwdec != "" || auto[0].noAccel {
+		t.Fatalf("auto ladder: %+v", auto)
+	}
+	if !auto[1].noAccel || auto[1].hwdec != "" {
+		t.Fatalf("second must be 直连 hard decode: %+v", auto[1])
+	}
+	if auto[2].hwdec != mpv.HWDecNone || !auto[2].noAccel {
+		t.Fatalf("third must be soft from open: %+v", auto[2])
+	}
+	if auto[3].hwdec != mpv.HWDecVideoToolbox {
+		t.Fatalf("fourth must be zero-copy: %+v", auto[3])
+	}
+	live := iosMPVVariants(decodeAuto, true)
+	if len(live) != 3 || live[1].hwdec != mpv.HWDecNone {
+		t.Fatalf("live ladder must skip accel twin: %+v", live)
+	}
+	soft := iosMPVVariants(decodeSoftware, false)
+	if len(soft) != 2 || soft[0].noAccel || !soft[1].noAccel {
+		t.Fatalf("software ladder: %+v", soft)
+	}
+}
+
+func TestSanitizeMPVText(t *testing.T) {
+	got := sanitizeMPVText("Failed to open https://example.com/x.mkv?token=abc123 HTTP 403")
+	if strings.Contains(got, "example.com") || strings.Contains(got, "abc123") || !strings.Contains(got, "403") {
+		t.Fatalf("sanitize: %q", got)
+	}
+	if mpvErrorText(nil) != "播放失败，检查网络后重试" {
+		t.Fatal("nil error headline")
+	}
+	if got := mpvErrorText(errors.New("vd: Could not open codec")); !strings.Contains(got, "Could not open codec") {
+		t.Fatalf("error headline: %q", got)
+	}
+}
+
+func TestMPVDiagTail(t *testing.T) {
+	d := &mpvDiag{}
+	for i := 0; i < 15; i++ {
+		d.add("error", "vd", "line https://example.com/a")
+	}
+	tail := d.tail(3)
+	if strings.Count(tail, "\n") != 2 || strings.Contains(tail, "example.com") {
+		t.Fatalf("tail: %q", tail)
+	}
+	var nilDiag *mpvDiag
+	if nilDiag.tail(3) != "" {
+		t.Fatal("nil diag")
+	}
+}

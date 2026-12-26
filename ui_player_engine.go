@@ -51,12 +51,37 @@ type mpvVideo struct {
 	dvURL  string
 	dvOpts mpv.OpenOptions
 	live   bool
+	// diag is the libmpv log tail (iOS only) and variantLabel the
+	// engine variant that produced it; both surface on failure.
+	diag         *mpvDiag
+	variantLabel string
+}
+
+// diagText is the sanitized log tail for the failure screen.
+func (v *mpvVideo) diagText() string {
+	tail := v.diag.tail(5)
+	if tail == "" {
+		return ""
+	}
+	if v.variantLabel != "" {
+		return "[" + v.variantLabel + "] " + tail
+	}
+	return tail
 }
 
 func openVideo(win *mygo.Window, url string, autoplay, live bool, mode decodeMode) (videoEngine, error) {
+	return openVideoVariant(win, url, autoplay, live, mode, mpvVariant{})
+}
+
+// openVideoVariant opens mpv with one engine variant (iOS retry
+// ladder, ui_player_ios.go); the zero variant is the default engine.
+func openVideoVariant(win *mygo.Window, url string, autoplay, live bool, mode decodeMode, variant mpvVariant) (videoEngine, error) {
 	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 		opts := mpvOpenOptions(autoplay, live, mygo.Network.Status())
-		if video, err := openMPV(win, url, opts, live, mode); err == nil {
+		if variant.noAccel {
+			opts.NetworkAcceleration = false
+		}
+		if video, err := openMPV(win, url, opts, live, mode, variant); err == nil {
 			return video, nil
 		}
 	}
@@ -72,8 +97,8 @@ func mpvOpenOptions(autoplay, live bool, network mygo.NetworkStatus) mpv.OpenOpt
 	}
 }
 
-func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode decodeMode) (*mpvVideo, error) {
-	v := &mpvVideo{dvMode: mode, dvURL: url, dvOpts: opts, live: live}
+func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode decodeMode, variant mpvVariant) (*mpvVideo, error) {
+	v := &mpvVideo{dvMode: mode, dvURL: url, dvOpts: opts, live: live, variantLabel: variant.label}
 	if !live {
 		v.cached = ui.NewSignalFunc([]mpv.CacheRange(nil), slices.Equal[[]mpv.CacheRange])
 	}
@@ -82,18 +107,34 @@ func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode
 	// lock and background pauses there, independently of the GLES guard.
 	pauseOnLock := runtime.GOOS != "ios"
 	extra := mpvExtraOptions(live, opts.NetworkAcceleration)
+	for k, val := range variant.extra {
+		extra[k] = val
+	}
+	hwdec := mode.currentHWDecMode()
+	logLevel := ""
+	var onLog func(level, prefix, text string)
 	if runtime.GOOS == "ios" {
 		extra["screenshot-sw"] = "yes"
+		// Keep the log tail so an iOS startup failure shows the
+		// real mpv reason (sanitized) instead of a generic guess.
+		v.diag = &mpvDiag{}
+		logLevel = "warn"
+		onLog = v.diag.add
+		if variant.hwdec != "" {
+			hwdec = variant.hwdec
+		}
 	}
 	player, err := mpv.New(mpv.Options{
 		// Explicit decode mode: auto keeps mygo-player's platform
 		// default (Android mediacodec / iOS videotoolbox-copy, both
 		// hardware), hardware pins the zero-copy decoder, software
 		// is hwdec=no. See ui_player_decode.go.
-		HWDec:             mode.currentHWDecMode(),
+		HWDec:             hwdec,
 		PreventSleep:      &preventSleep,
 		PauseOnLockScreen: &pauseOnLock,
 		ExtraOptions:      extra,
+		LogLevel:          logLevel,
+		OnLog:             onLog,
 		OnStateChange: func() {
 			// Close waits for the mpv event loop. Never make that loop wait
 			// for the UI thread, even when Open reports a change inline.
@@ -132,8 +173,9 @@ func mpvState(s mpv.Snapshot) videoplayer.State {
 		st.Playing = s.State == mpv.StatePlaying
 		st.Ended = s.State == mpv.StateEnded
 	case mpv.StateError:
-		// A demuxer error may contain a source URL. Keep it out of the UI.
-		st.Error = "播放失败，检查网络后重试"
+		// A demuxer error may contain a source URL; sanitize it
+		// but keep the real reason for diagnosis.
+		st.Error = mpvErrorText(s.Err)
 	}
 	return st
 }
