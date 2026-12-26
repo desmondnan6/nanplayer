@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,11 +35,26 @@ var ErrUpdateNotReady = errors.New("update download: checksum not available yet"
 
 // checksumRetryDelay is the first pause between checksum fetch
 // attempts; it doubles each retry. Tests set it to zero.
-var checksumRetryDelay = 3 * time.Second
+var checksumRetryDelay = time.Second
+
+// updateStallTimeout bounds how long one source may go without
+// delivering data (checksum response or APK bytes) before the
+// download switches to the next source. Without it a hanging
+// mirror held the UI at 0% for minutes: the checksum fetch alone
+// retried four 15s attempts per source before switching.
+var updateStallTimeout = 15 * time.Second
+
+// ErrUpdateUnavailable means every source failed at transport level.
+var ErrUpdateUnavailable = errors.New("update download: asset unavailable")
+
+// ErrUpdateTimeout means a source stopped delivering data.
+var ErrUpdateTimeout = errors.New("update download: source timed out")
 
 var errNotAPK = errors.New("update download: not an apk")
 
-var errUpdateUnavailable = errors.New("update download: asset unavailable")
+var errUpdateUnavailable = ErrUpdateUnavailable
+
+var errUpdateHTTP404 = errors.New("update download: HTTP 404")
 
 // Mainland networks often cannot reach github.com directly, so the
 // same Release asset is also tried through public GitHub proxies.
@@ -307,7 +323,11 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 	// Bound stalled requests without imposing a total APK transfer deadline.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	timer := time.AfterFunc(30*time.Second, cancel)
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(updateStallTimeout, func() {
+		timedOut.Store(true)
+		cancel()
+	})
 	defer timer.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -325,6 +345,9 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 	if err != nil {
 		if offset > 0 {
 			keep()
+		}
+		if timedOut.Load() {
+			return false, fmt.Errorf("%w: %w", errUpdateUnavailable, ErrUpdateTimeout)
 		}
 		return false, downloadError(err)
 	}
@@ -394,7 +417,7 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 	if offset > maxBytes {
 		return false, errors.New("update download: file is too large")
 	}
-	if progress != nil && offset > 0 {
+	if progress != nil {
 		progress(offset, total)
 	}
 	src := &progressReader{
@@ -414,6 +437,9 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 		var local *os.PathError
 		if errors.As(copyErr, &local) {
 			return false, local
+		}
+		if timedOut.Load() {
+			return false, fmt.Errorf("%w: %w", errUpdateUnavailable, ErrUpdateTimeout)
 		}
 		return false, errUpdateUnavailable
 	}
@@ -533,7 +559,7 @@ func fetchChecksum(ctx context.Context, client *http.Client, rawURLs []string, n
 			}
 			delay *= 2
 		}
-		attemptCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		attemptCtx, cancel := context.WithTimeout(ctx, updateStallTimeout)
 		var sum []byte
 		for _, rawURL := range rawURLs {
 			sum, err = releaseChecksum(attemptCtx, client, rawURL, name)
@@ -541,6 +567,7 @@ func fetchChecksum(ctx context.Context, client *http.Client, rawURLs []string, n
 				break
 			}
 		}
+		timedOut := attemptCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 		cancel()
 		if err == nil {
 			return sum, nil
@@ -548,7 +575,13 @@ func fetchChecksum(ctx context.Context, client *http.Client, rawURLs []string, n
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !errors.Is(err, errUpdateUnavailable) {
+		if timedOut {
+			return nil, fmt.Errorf("%w: %w: %w", ErrUpdateNotReady, errUpdateUnavailable, ErrUpdateTimeout)
+		}
+		// Only a 404 (assets still uploading) is worth retrying on
+		// the same source; any other transport failure switches to
+		// the next source immediately instead of burning minutes.
+		if !errors.Is(err, errUpdateHTTP404) {
 			return nil, err
 		}
 	}
@@ -612,6 +645,9 @@ func downloadError(err error) error {
 }
 
 func updateHTTPError(status int) error {
+	if status == http.StatusNotFound {
+		return fmt.Errorf("%w: %w", errUpdateUnavailable, errUpdateHTTP404)
+	}
 	if status >= 400 {
 		return fmt.Errorf("%w: HTTP %d", errUpdateUnavailable, status)
 	}
@@ -635,20 +671,22 @@ func apkMagic(path string) error {
 }
 
 type progressReader struct {
-	timer *time.Timer
-	r     io.Reader
-	n     int64
-	total int64
-	last  int64
-	fn    func(written, total int64)
+	reported bool
+	timer    *time.Timer
+	r        io.Reader
+	n        int64
+	total    int64
+	last     int64
+	fn       func(written, total int64)
 }
 
 func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
-		p.timer.Reset(30 * time.Second)
+		p.timer.Reset(updateStallTimeout)
 		p.n += int64(n)
-		if p.fn != nil && (p.n-p.last >= 256<<10 || (p.total > 0 && p.n*100/p.total != p.last*100/p.total)) {
+		if p.fn != nil && (!p.reported || p.n-p.last >= 256<<10 || (p.total > 0 && p.n*100/p.total != p.last*100/p.total)) {
+			p.reported = true
 			p.last = p.n
 			p.fn(p.n, p.total)
 		}

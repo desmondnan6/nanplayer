@@ -994,9 +994,9 @@ func TestDownloadRelease(t *testing.T) {
 					return response(200, apk), nil
 				default:
 					if r.URL.String() == "https://github.com/" {
-					return response(200, ""), nil
-				}
-				if strings.HasPrefix(r.URL.String(), "https://gh-proxy.com/") || strings.HasPrefix(r.URL.String(), "https://ghproxy.net/") {
+						return response(200, ""), nil
+					}
+					if strings.HasPrefix(r.URL.String(), "https://gh-proxy.com/") || strings.HasPrefix(r.URL.String(), "https://ghproxy.net/") {
 						return response(503, ""), nil
 					}
 					t.Fatalf("unexpected request %s", r.URL)
@@ -1252,5 +1252,75 @@ func TestDownloadCapitalizedAssetAndSumsTxt(t *testing.T) {
 	body, err := os.ReadFile(dest)
 	if err != nil || string(body) != apk {
 		t.Fatalf("body=%q err=%v", body, err)
+	}
+}
+
+// A source that accepts the connection but never answers must not
+// hold the download at 0%: after the stall timeout the next source
+// (mirror) is tried. Regression: checksum fetch used to retry four
+// 15s attempts per source before switching.
+func TestDownloadReleaseSwitchesSourceOnStall(t *testing.T) {
+	oldStall, oldDelay := updateStallTimeout, checksumRetryDelay
+	updateStallTimeout, checksumRetryDelay = 100*time.Millisecond, 0
+	t.Cleanup(func() { updateStallTimeout, checksumRetryDelay = oldStall, oldDelay })
+	const apk = "PK\x03\x04payload"
+	const name = "nanplayer-v1.2.3.apk"
+	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(apk)), name)
+	var mirrorHits int
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		res := &http.Response{Request: r, StatusCode: 200, Header: make(http.Header)}
+		switch {
+		case r.URL.String() == "https://github.com/":
+			res.Body = io.NopCloser(strings.NewReader(""))
+		case strings.HasPrefix(r.URL.String(), githubDownload):
+			<-r.Context().Done() // direct source hangs, proxy or not
+			return nil, r.Context().Err()
+		case strings.HasPrefix(r.URL.String(), "https://gh-proxy.com/"):
+			mirrorHits++
+			body := apk
+			if strings.HasSuffix(r.URL.Path, "/SHA256SUMS") {
+				body = sums
+			}
+			res.Body = io.NopCloser(strings.NewReader(body))
+			res.ContentLength = int64(len(body))
+		default:
+			t.Fatalf("unexpected request %s", r.URL)
+		}
+		return res, nil
+	})
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	start := time.Now()
+	if err := downloadRelease(context.Background(), githubDownload+"1.2.3/"+name, dest, nil, transport); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("stall switch took %v", elapsed)
+	}
+	if mirrorHits == 0 {
+		t.Fatal("mirror source never tried")
+	}
+	body, err := os.ReadFile(dest)
+	if err != nil || string(body) != apk {
+		t.Fatalf("body=%q err=%v", body, err)
+	}
+}
+
+// Non-404 checksum failures switch source immediately; only 404
+// (assets still uploading) retries on the same source.
+func TestFetchChecksumDoesNotRetryTransportFailure(t *testing.T) {
+	oldDelay := checksumRetryDelay
+	checksumRetryDelay = 0
+	t.Cleanup(func() { checksumRetryDelay = oldDelay })
+	hits := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		return &http.Response{Request: r, StatusCode: 503, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	_, err := fetchChecksum(context.Background(), client, []string{githubDownload + "1.2.3/SHA256SUMS"}, "nanplayer-v1.2.3.apk")
+	if !errors.Is(err, ErrUpdateUnavailable) {
+		t.Fatalf("err=%v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("checksum hits=%d, want 1 (switch source, do not retry)", hits)
 	}
 }
