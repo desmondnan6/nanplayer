@@ -206,9 +206,12 @@ jobs:
           GOBIN="$RUNNER_TEMP" go install github.com/egoist/mygo/cmd/mygo@"$MYGO_VERSION"
           PATH="$RUNNER_TEMP:$PATH" sh scripts/mygo-ios.sh
           version=$(plutil -extract version raw mygo.json)
+          # Pass the cache dir, not the xcframework inside it: on a
+          # cache hit the unzip step is skipped, so the dir may hold
+          # only the zip. The script normalizes either layout.
           sh scripts/replace-libmpv-ios.sh \
             "$PWD/dist/ios-arm64/nanplayer-v$version.ipa" \
-            "$PWD/.libmpv-cache/Libmpv.xcframework"
+            "$PWD/.libmpv-cache"
           ls -la dist/ios-arm64/
 
       - name: Stage IPA
