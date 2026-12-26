@@ -191,3 +191,58 @@ func TestOpenMediaTranscodeHLSAndStopOnClose(t *testing.T) {
 		t.Fatalf("stop-transcoding calls = %d, want 1", stopped.Load())
 	}
 }
+
+// A 403 on the stream (stale/rejected play session) refreshes the
+// playback session once via PlaybackInfo and retries with the new
+// PlaySessionId instead of handing the player the 403.
+func TestOpenMediaRefreshesSessionOn403(t *testing.T) {
+	var infos atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != "token-a" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/Items/movie/PlaybackInfo":
+			n := infos.Add(1)
+			fmt.Fprintf(w, `{"MediaSources":[{"Id":"version","Container":"mp4","SupportsDirectPlay":true}],"PlaySessionId":"ps-%d"}`, n)
+		case "/Videos/movie/stream.mp4":
+			if r.URL.Query().Get("DeviceId") != "device" {
+				t.Errorf("stream missing DeviceId: %s", r.URL.RawQuery)
+			}
+			if r.URL.Query().Get("PlaySessionId") != "ps-2" {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, "You do not have permission to access the requested resource.")
+				return
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			fmt.Fprint(w, "VIDEO")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	svc := New(nil, "")
+	defer svc.Close()
+	session := mediaserver.Session{
+		BaseURL: upstream.URL, Product: mediaserver.ProductEmby, ServerID: "server",
+		UserID: "a", AccessToken: "token-a", DeviceID: "device",
+	}
+	opened, _, err := svc.OpenMedia(context.Background(), session, "movie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	resp, err := http.Get(opened.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(body) != "VIDEO" {
+		t.Fatalf("after refresh = %d %q", resp.StatusCode, body)
+	}
+	if infos.Load() != 2 {
+		t.Fatalf("PlaybackInfo calls = %d, want 2 (initial + refresh)", infos.Load())
+	}
+}

@@ -321,7 +321,14 @@ func (s *Service) OpenMediaWithAudioAndSource(ctx context.Context, session media
 			position = h.Position
 		}
 	}
-	opened, err := s.openResolved(ctx, catalog.Playback{URL: play.URL, Headers: play.Headers})
+	refresh := func(ctx context.Context) (string, map[string]string, error) {
+		fresh, err := mediaserver.ResolvePlaybackWithAudioAndSource(ctx, session, itemID, audioIndex, sourceID)
+		if err != nil {
+			return "", nil, err
+		}
+		return fresh.URL, fresh.Headers, nil
+	}
+	opened, err := s.openResolvedRefresh(ctx, catalog.Playback{URL: play.URL, Headers: play.Headers}, refresh)
 	if err != nil {
 		stop()
 		return nil, 0, err
@@ -367,6 +374,16 @@ func (s *Service) resolve(ctx context.Context, play catalog.Playback, parsers []
 }
 
 func (s *Service) openResolved(ctx context.Context, play catalog.Playback) (*Opened, error) {
+	return s.openResolvedRefresh(ctx, play, nil)
+}
+
+// openResolvedRefresh additionally wires a 401/403 refresh: the proxy
+// re-asks for a fresh playback session (new PlaySessionId/URL) and
+// retries once, instead of handing the player a dead 403. Media
+// servers reject stale play sessions this way; the iOS retry ladder
+// reopens the same loopback URL, so without refresh every retry
+// replays the same rejected session.
+func (s *Service) openResolvedRefresh(ctx context.Context, play catalog.Playback, refresh func(ctx context.Context) (string, map[string]string, error)) (*Opened, error) {
 	px, err := s.ensureProxy()
 	if err != nil {
 		return nil, fmt.Errorf("代理启动失败：%w", err)
@@ -379,6 +396,7 @@ func (s *Service) openResolved(ctx context.Context, play catalog.Playback) (*Ope
 		idx, streams = i, play.Streams
 	}
 	cfg.ParserHeaders = play.ParserHeaders
+	cfg.Refresh = refresh
 	if play.Jar || play.Spider != nil {
 		cfg.Lifetime = ctx
 	}
