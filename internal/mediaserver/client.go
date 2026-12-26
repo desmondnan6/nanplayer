@@ -1771,7 +1771,7 @@ func (c *Client) playbackForSource(s Session, itemID string, source mediaSource,
 				// than the video container; let the server name it.
 				streamContainer = ""
 			}
-			target = streamURL(c.base, itemID, streamContainer, source.ID, playSessionID, true)
+			target = streamURL(c.base, itemID, streamContainer, source.ID, s.DeviceID, playSessionID, true)
 		}
 		play.URL = target
 	case modeTranscodeURL:
@@ -1789,7 +1789,7 @@ func (c *Client) playbackForSource(s Session, itemID string, source mediaSource,
 	case modeRemux:
 		// Direct stream without a TranscodingUrl: the non-static
 		// stream route remuxes into the profile's container.
-		play.URL = streamURL(c.base, itemID, container, source.ID, playSessionID, false)
+		play.URL = streamURL(c.base, itemID, container, source.ID, s.DeviceID, playSessionID, false)
 		play.Transcoding = true
 	case modeManualHLS:
 		play.URL = manualTranscodeURL(c.base, itemID, source.ID, s.DeviceID, playSessionID)
@@ -1914,7 +1914,7 @@ func headersForTarget(target string, s Session) map[string]string {
 	return AuthHeaders(s)
 }
 
-func streamURL(base, itemID, container, mediaSourceID, playSessionID string, static bool) string {
+func streamURL(base, itemID, container, mediaSourceID, deviceID, playSessionID string, static bool) string {
 	p := "/Videos/" + url.PathEscape(itemID) + "/stream"
 	if container != "" {
 		p += "." + container
@@ -1925,6 +1925,9 @@ func streamURL(base, itemID, container, mediaSourceID, playSessionID string, sta
 	}
 	if mediaSourceID != "" {
 		q.Set("MediaSourceId", mediaSourceID)
+	}
+	if deviceID != "" {
+		q.Set("DeviceId", deviceID)
 	}
 	if playSessionID != "" {
 		q.Set("PlaySessionId", playSessionID)
