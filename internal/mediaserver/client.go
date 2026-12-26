@@ -59,6 +59,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,12 +68,33 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 )
 
+const clientVersion = "4.9.0.42"
+
+// Client identity follows the platform: some servers gate playback by
+// client/device (device limits, client allowlists), and an iPhone
+// claiming to be "Emby for Android" is exactly the mismatch those
+// policies reject with 403 while browsing still works.
+var (
+	clientName = "Emby for Android"
+	deviceName = "Android"
+	userAgent  = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+)
+
+func init() {
+	if runtime.GOOS == "ios" {
+		clientName = "Emby for iOS"
+		deviceName = "iPhone"
+		userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+	}
+}
+
+// ClientIdentity is the Client/Device pair sent to servers, for the
+// playback failure diagnosis screen.
+func ClientIdentity() string { return clientName + " / " + deviceName }
+
 const (
-	clientName    = "Emby for Android"
-	clientVersion = "4.9.0.42"
-	deviceName    = "Android"
-	pageLimit     = 40
-	bodyLimit     = 4 << 20
+	pageLimit = 40
+	bodyLimit = 4 << 20
 )
 
 // Product is the server implementation detected from /System/Info/Public.
@@ -1485,7 +1507,7 @@ func Artwork(ctx context.Context, s Session, target string, limit int64) ([]byte
 // The token is not placed in the URL.
 func AuthHeaders(s Session) map[string]string {
 	token := cleanHeaderValue(s.AccessToken)
-	h := map[string]string{}
+	h := map[string]string{"User-Agent": userAgent}
 	switch s.Product {
 	case ProductEmby:
 		emby := embyAuthorization(s.UserID, s.DeviceID, token)
@@ -1771,7 +1793,7 @@ func (c *Client) playbackForSource(s Session, itemID string, source mediaSource,
 				// than the video container; let the server name it.
 				streamContainer = ""
 			}
-			target = streamURL(c.base, itemID, streamContainer, source.ID, s.DeviceID, playSessionID, true)
+			target = streamURL(c.base, itemID, streamContainer, source.ID, s, playSessionID, true)
 		}
 		play.URL = target
 	case modeTranscodeURL:
@@ -1789,7 +1811,7 @@ func (c *Client) playbackForSource(s Session, itemID string, source mediaSource,
 	case modeRemux:
 		// Direct stream without a TranscodingUrl: the non-static
 		// stream route remuxes into the profile's container.
-		play.URL = streamURL(c.base, itemID, container, source.ID, s.DeviceID, playSessionID, false)
+		play.URL = streamURL(c.base, itemID, container, source.ID, s, playSessionID, false)
 		play.Transcoding = true
 	case modeManualHLS:
 		play.URL = manualTranscodeURL(c.base, itemID, source.ID, s.DeviceID, playSessionID)
@@ -1914,7 +1936,7 @@ func headersForTarget(target string, s Session) map[string]string {
 	return AuthHeaders(s)
 }
 
-func streamURL(base, itemID, container, mediaSourceID, deviceID, playSessionID string, static bool) string {
+func streamURL(base, itemID, container, mediaSourceID string, s Session, playSessionID string, static bool) string {
 	p := "/Videos/" + url.PathEscape(itemID) + "/stream"
 	if container != "" {
 		p += "." + container
@@ -1926,8 +1948,11 @@ func streamURL(base, itemID, container, mediaSourceID, deviceID, playSessionID s
 	if mediaSourceID != "" {
 		q.Set("MediaSourceId", mediaSourceID)
 	}
-	if deviceID != "" {
-		q.Set("DeviceId", deviceID)
+	if s.DeviceID != "" {
+		q.Set("DeviceId", s.DeviceID)
+	}
+	if s.UserID != "" {
+		q.Set("UserId", s.UserID)
 	}
 	if playSessionID != "" {
 		q.Set("PlaySessionId", playSessionID)
@@ -2414,7 +2439,7 @@ func (c *Client) doFinal(ctx context.Context, s Session, method, path string, qu
 		req.Header.Set(k, v)
 	}
 	// Some Emby servers 403 Go's default User-Agent.
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if resp != nil {
