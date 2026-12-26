@@ -141,7 +141,9 @@ jobs:
 
   ios-ipa:
     name: Unsigned iOS IPA
-    runs-on: macos-latest
+    # Intel pool: ARM macOS runners queue-starve (15m cancels); the
+    # Intel pool is separate and mygo/Xcode cross-compile arm64 fine.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
