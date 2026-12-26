@@ -9,7 +9,7 @@
   "urlSchemes": [
     "xiaomu"
   ],
-  "version": "0.2.41",
+  "version": "0.2.42",
   "icon": "resources/icon.png",
   "ios": {
     "distribution": "unsigned",
