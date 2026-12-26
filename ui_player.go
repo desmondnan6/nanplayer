@@ -619,6 +619,29 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	s.loadPlaybackLevels(p)
 	p.applySubtitleStyle()
 	win := s.win
+	if video, ok := player.(*mpvVideo); ok && runtime.GOOS == "ios" && !video.dvSoft {
+		video.onDolbyVisionP5 = func(pos time.Duration, paused bool) {
+			if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing || p.opened == nil {
+				return
+			}
+			play := !paused && p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+			player.Destroy()
+			p.player = nil
+			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, iosDoviVariant(pos)); err == nil && isMPVVideo(next) {
+				s.attachEngine(p, next, play)
+				s.refresh()
+				return
+			} else if next != nil {
+				next.Destroy()
+			}
+			// P5 channel failed to open: normal engine, wrong
+			// colours but never a black screen / dead player.
+			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, mpvVariant{start: pos}); err == nil {
+				s.attachEngine(p, next, play)
+				s.refresh()
+			}
+		}
+	}
 	player.OnState(func(st videoplayer.State) {
 		// OnState is on the UI thread. Position-only updates stay local to the slider and overlay.
 		if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing {

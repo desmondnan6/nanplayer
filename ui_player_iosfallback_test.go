@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"time"
 	"strings"
 	"testing"
 
@@ -57,5 +58,21 @@ func TestMPVDiagTail(t *testing.T) {
 	var nilDiag *mpvDiag
 	if nilDiag.tail(3) != "" {
 		t.Fatal("nil diag")
+	}
+}
+
+func TestIOSDoviVariant(t *testing.T) {
+	v := iosDoviVariant(90 * time.Second)
+	if v.hwdec != mpv.HWDecNone || !v.dovi || v.start != 90*time.Second {
+		t.Fatalf("dovi variant must soft-decode from open at resume pos: %+v", v)
+	}
+	if v.extra["tone-mapping"] != "bt.2390" {
+		t.Fatalf("dovi variant tone-mapping: %+v", v.extra)
+	}
+	// The normal ladder must never start on the P5 channel.
+	for _, variant := range iosMPVVariants(decodeAuto, false) {
+		if variant.dovi {
+			t.Fatalf("normal ladder leaked dovi variant: %+v", variant)
+		}
 	}
 }

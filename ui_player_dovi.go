@@ -25,8 +25,12 @@ import (
 // reinit during startup buffering kills the file (EndFileError), and
 // the revert reopen then raced attachEngine's destroy-and-fall-back
 // (v0.2.34 device failure: mpv -> soft retry -> AVPlayer, all failed).
-// iOS keeps its configured decoder and only adds tone mapping;
-// copy-back frames may still carry the RPU into gl_video.
+// iOS instead recreates the whole engine as the P5 soft channel
+// (hwdec=no from open, never a mid-stream switch): videotoolbox P5
+// output blue-screens and carries no RPU, while decoded frames let
+// the render API's gpu-next/libplacebo renderer (mpv master Libmpv
+// built in CI, scripts/libmpv) reshape IPTPQc2 correctly. If the
+// recreation fails the shell falls back to the normal engine.
 type dvP5State struct {
 	checked    bool      // detection finished for this open
 	active     bool      // P5 renderer currently applied
@@ -102,6 +106,12 @@ func (v *mpvVideo) resetDolbyVision(mode decodeMode) {
 		}
 		_ = v.SetPropertyString("tone-mapping", "auto")
 	}
+	if runtime.GOOS == "ios" && v.dvSoft {
+		// Reused P5 soft engine: restore configured decoding before
+		// the next episode opens (not mid-stream).
+		_ = v.SetHWDec(mode.currentHWDecMode())
+		v.dvSoft = false
+	}
 	v.dv = dvP5State{}
 	v.dvMode = mode
 }
@@ -161,6 +171,14 @@ func (v *mpvVideo) checkDolbyVisionP5(snap mpv.Snapshot) {
 	// GLES surface path does not reliably switch the display to HDR,
 	// and a wrong hint washes colours out.
 	_ = v.SetPropertyString("tone-mapping", "bt.2390")
+	if runtime.GOOS == "ios" && !v.dvSoft && v.onDolbyVisionP5 != nil {
+		// Hand over to the shell, which destroys this engine and
+		// opens the P5 soft channel at the current position.
+		v.dv.active = true
+		v.dv.checked = true
+		v.onDolbyVisionP5(snap.Position, snap.Paused)
+		return
+	}
 	if runtime.GOOS == "android" {
 		if err := v.SetHWDec(mpv.HWDecNone); err != nil {
 			v.dv.failed = true

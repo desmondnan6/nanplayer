@@ -55,6 +55,10 @@ type mpvVideo struct {
 	// engine variant that produced it; both surface on failure.
 	diag         *mpvDiag
 	variantLabel string
+	dvSoft       bool // this engine already is the iOS P5 soft channel
+	// onDolbyVisionP5 recreates the engine as the iOS P5 channel;
+	// set by the shell in attachEngine. UI thread only.
+	onDolbyVisionP5 func(pos time.Duration, paused bool)
 }
 
 // diagText is the sanitized log tail for the failure screen.
@@ -81,6 +85,9 @@ func openVideoVariant(win *mygo.Window, url string, autoplay, live bool, mode de
 		if variant.noAccel {
 			opts.NetworkAcceleration = false
 		}
+		if variant.start > 0 {
+			opts.StartTime = variant.start
+		}
 		if video, err := openMPV(win, url, opts, live, mode, variant); err == nil {
 			return video, nil
 		}
@@ -98,7 +105,7 @@ func mpvOpenOptions(autoplay, live bool, network mygo.NetworkStatus) mpv.OpenOpt
 }
 
 func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode decodeMode, variant mpvVariant) (*mpvVideo, error) {
-	v := &mpvVideo{dvMode: mode, dvURL: url, dvOpts: opts, live: live, variantLabel: variant.label}
+	v := &mpvVideo{dvMode: mode, dvURL: url, dvOpts: opts, live: live, variantLabel: variant.label, dvSoft: variant.dovi}
 	if !live {
 		v.cached = ui.NewSignalFunc([]mpv.CacheRange(nil), slices.Equal[[]mpv.CacheRange])
 	}

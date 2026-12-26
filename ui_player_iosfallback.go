@@ -2,6 +2,7 @@ package main
 
 import (
 	"regexp"
+	"time"
 	"strings"
 	"sync"
 
@@ -22,6 +23,26 @@ type mpvVariant struct {
 	hwdec   mpv.HWDecMode // "" = decode mode's platform default
 	noAccel bool
 	extra   map[string]string
+	start   time.Duration // resume position for engine recreation
+	dovi    bool          // Dolby Vision P5 soft-decode channel
+}
+
+// iosDoviVariant is the iOS P5 channel: software decoding from open
+// (never videotoolbox, whose P5 output blue-screens / carries no RPU
+// into the renderer) so decoded frames with RPU side data reach the
+// libmpv render API, whose gpu-next/libplacebo renderer (mpv master
+// Libmpv built in CI) reshapes IPTPQc2 to correct colours.
+func iosDoviVariant(start time.Duration) mpvVariant {
+	return mpvVariant{
+		label: "杜比P5软解",
+		hwdec: mpv.HWDecNone,
+		dovi:  true,
+		start: start,
+		extra: map[string]string{
+			"tone-mapping":     "bt.2390",
+			"hdr-compute-peak": "no",
+		},
+	}
 }
 
 // iosMPVVariants is the retry order for goos=ios. The first entry is
