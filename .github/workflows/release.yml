@@ -169,8 +169,9 @@ jobs:
         run: |
           # Intel runner 上 brew 无 bottle，源码编译依赖曾耗 1 小时后
           # python@3.15 brew link 冲突失败。meson/ninja 用 pip wheel，
-          # cmake/pkg-config 用镜像预装；autoconf/automake/libtool
-          # 构建脚本根本不用，不装。
+          # cmake/pkg-config 用镜像预装。zimg 的 autogen.sh 要
+          # autoreconf（aclocal），必须装 autoconf/automake/libtool；
+          # 三个包小，Intel 无 bottle 源码编译也可接受。
           python3 -m pip install --break-system-packages --quiet meson ninja \
             || python3 -m pip install --user --quiet meson ninja
           export PATH="$HOME/.local/bin:$PATH"
@@ -183,6 +184,17 @@ jobs:
             echo "$tool: $(command -v "$tool")"
           done
           meson --version; ninja --version; cmake --version | head -1
+          if ! command -v aclocal >/dev/null 2>&1; then
+            brew unlink python@3.15 2>/dev/null || true
+            brew install autoconf automake libtool || true
+            brew link --overwrite autoconf automake libtool 2>/dev/null || true
+          fi
+          for tool in autoreconf aclocal automake; do
+            command -v "$tool" >/dev/null 2>&1 || { echo "missing build tool: $tool" >&2; exit 1; }
+            echo "$tool: $(command -v "$tool")"
+          done
+          command -v libtoolize >/dev/null 2>&1 || command -v glibtoolize >/dev/null 2>&1 \
+            || { echo "missing build tool: libtoolize/glibtoolize" >&2; exit 1; }
           mkdir -p .libmpv-cache
           MPV_REF=35efcf53d IOS_DEVICE_ONLY=1 \
             bash scripts/libmpv/build-libmpv-ios.sh "$PWD/.libmpv-cache/Libmpv.xcframework.zip"
