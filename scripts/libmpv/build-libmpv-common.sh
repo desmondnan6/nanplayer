@@ -182,10 +182,14 @@ build_common_libraries() {
       "$SRC_DIR/zimg/src/zimg/api/zimg.cpp" > "$SRC_DIR/zimg/src/zimg/api/zimg.cpp.tmp"
     mv "$SRC_DIR/zimg/src/zimg/api/zimg.cpp.tmp" "$SRC_DIR/zimg/src/zimg/api/zimg.cpp"
   fi
-  (
-    cd "$SRC_DIR/zimg"
-    ./autogen.sh
-  )
+  # zimg tarball 无预生成 configure，autogen.sh 跑 autoreconf，
+  # 需要 autoconf/automake(aclocal)/libtool（workflow 已装）。
+  if [[ ! -x "$SRC_DIR/zimg/configure" ]]; then
+    (
+      cd "$SRC_DIR/zimg"
+      ./autogen.sh
+    )
+  fi
   local zimg_stl="-lstdc++"
   set --
   if [[ "$LIBMPV_PLATFORM" == macos ]]; then
