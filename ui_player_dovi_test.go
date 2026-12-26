@@ -29,6 +29,20 @@ func TestIsDolbyVisionP5(t *testing.T) {
 	}
 }
 
+func TestDVConsumeRevert(t *testing.T) {
+	d := dvP5State{}
+	if d.consumeRevert() {
+		t.Error("no revert in flight must not consume")
+	}
+	d.reverting = true
+	if !d.consumeRevert() {
+		t.Error("revert in flight must consume once")
+	}
+	if d.consumeRevert() {
+		t.Error("second error must fall through to normal fallback")
+	}
+}
+
 func TestDVVOReapplyNeeded(t *testing.T) {
 	cases := []struct {
 		active, failed, override bool

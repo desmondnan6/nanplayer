@@ -620,6 +620,14 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		// A loadfile command can succeed before the demuxer opens the stream.
 		// Fall back once, before playback starts, without reopening the session.
 		system := isSystemVideo(player)
+		if st.Error != "" {
+			if video, ok := player.(*mpvVideo); ok && video.dv.consumeRevert() {
+				// checkDolbyVisionP5 already reverted and reopened
+				// this stream; destroying the engine here would kill
+				// the reopen and fall through to the system player.
+				return
+			}
+		}
 		if st.Error != "" && s.pip.active && s.pip.separateLayer {
 			s.setPlaybackInactive(true)
 		}

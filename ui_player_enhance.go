@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -226,7 +227,10 @@ func (s *shell) switchDecodeMode(p *playerState, mode decodeMode) {
 			// the P5 renderer (zero-copy frames cannot be reshaped).
 			v.dv.active = false
 			v.dv.checked = true
-			_ = v.SetPropertyString("vo", "gpu")
+			if runtime.GOOS == "android" {
+				_ = v.SetPropertyString("vo", "gpu")
+			}
+			_ = v.SetPropertyString("tone-mapping", "auto")
 		}
 		v.dvMode = mode
 		_ = v.SetHWDec(mode.currentHWDecMode())

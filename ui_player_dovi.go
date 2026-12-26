@@ -21,13 +21,31 @@ import (
 // Reference: PEK TV's DV renderer (detect profile, reopen/switch once
 // with gpu-next + hwdec=no). Here the switch is in place and a failure
 // reverts once to the normal renderer instead of black-screening.
+// iOS must NOT switch hwdec mid-stream: videotoolbox-copy -> software
+// reinit during startup buffering kills the file (EndFileError), and
+// the revert reopen then raced attachEngine's destroy-and-fall-back
+// (v0.2.34 device failure: mpv -> soft retry -> AVPlayer, all failed).
+// iOS keeps its configured decoder and only adds tone mapping;
+// copy-back frames may still carry the RPU into gl_video.
 type dvP5State struct {
 	checked    bool      // detection finished for this open
-	active     bool      // gpu-next + hwdec=no currently applied
+	active     bool      // P5 renderer currently applied
 	failed     bool      // switch failed once; never retry this open
+	reverting  bool      // revert reopen in flight; attachEngine must not destroy
 	voOverride bool      // PiP frame streaming owns vo; do not fight it
 	deadline   time.Time // give up detecting after this
 	lastCheck  time.Time // throttle for detection / vo re-assert
+}
+
+// consumeRevert reports (once) that the current error state is the one
+// revertDolbyVision already handled by reopening, so attachEngine
+// leaves the engine alone instead of destroying it mid-reopen.
+func (d *dvP5State) consumeRevert() bool {
+	if !d.reverting {
+		return false
+	}
+	d.reverting = false
+	return true
 }
 
 // isDolbyVisionP5 reports whether the selected video track is Dolby
@@ -80,8 +98,9 @@ func (v *mpvVideo) resetDolbyVision(mode decodeMode) {
 	if v.dv.active {
 		if runtime.GOOS == "android" {
 			_ = v.SetPropertyString("vo", "gpu")
+			_ = v.SetHWDec(mode.currentHWDecMode())
 		}
-		_ = v.SetHWDec(mode.currentHWDecMode())
+		_ = v.SetPropertyString("tone-mapping", "auto")
 	}
 	v.dv = dvP5State{}
 	v.dvMode = mode
@@ -142,11 +161,11 @@ func (v *mpvVideo) checkDolbyVisionP5(snap mpv.Snapshot) {
 	// GLES surface path does not reliably switch the display to HDR,
 	// and a wrong hint washes colours out.
 	_ = v.SetPropertyString("tone-mapping", "bt.2390")
-	if err := v.SetHWDec(mpv.HWDecNone); err != nil {
-		v.dv.failed = true
-		return
-	}
 	if runtime.GOOS == "android" {
+		if err := v.SetHWDec(mpv.HWDecNone); err != nil {
+			v.dv.failed = true
+			return
+		}
 		if err := v.SetPropertyString("vo", "gpu-next"); err != nil {
 			v.dv.failed = true
 			_ = v.SetHWDec(v.dvMode.currentHWDecMode())
@@ -163,10 +182,12 @@ func (v *mpvVideo) revertDolbyVision(snap mpv.Snapshot) {
 	v.dv.active = false
 	v.dv.failed = true
 	v.dv.checked = true
+	v.dv.reverting = true
+	_ = v.SetPropertyString("tone-mapping", "auto")
 	if runtime.GOOS == "android" {
 		_ = v.SetPropertyString("vo", "gpu")
+		_ = v.SetHWDec(v.dvMode.currentHWDecMode())
 	}
-	_ = v.SetHWDec(v.dvMode.currentHWDecMode())
 	if v.dvURL == "" {
 		return
 	}
