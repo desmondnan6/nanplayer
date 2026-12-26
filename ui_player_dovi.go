@@ -1,0 +1,164 @@
+package main
+
+import (
+	"encoding/json"
+	"runtime"
+	"strings"
+	"time"
+
+	mpv "github.com/arixbit/mygo-player"
+)
+
+// Dolby Vision Profile 5 has no HDR10 base layer: its IPTPQc2 colours
+// render purple/green through the normal vo=gpu + MediaCodec zero-copy
+// path. libplacebo (vo=gpu-next) reads the RPU and reshapes them to
+// HDR/SDR, but only from decoded frames, so P5 needs software decoding.
+// Android only, P5 only; every other stream keeps the existing path.
+// Reference: PEK TV's DV renderer (detect profile, reopen/switch once
+// with gpu-next + hwdec=no). Here the switch is in place and a failure
+// reverts once to the normal renderer instead of black-screening.
+type dvP5State struct {
+	checked    bool      // detection finished for this open
+	active     bool      // gpu-next + hwdec=no currently applied
+	failed     bool      // switch failed once; never retry this open
+	voOverride bool      // PiP frame streaming owns vo; do not fight it
+	deadline   time.Time // give up detecting after this
+	lastCheck  time.Time // throttle for detection / vo re-assert
+}
+
+// isDolbyVisionP5 reports whether the selected video track is Dolby
+// Vision Profile 5. trackList is mpv's track-list property as JSON;
+// colormatrix is video-params/colormatrix ("dolbyvision" is the IPT
+// matrix only P5 uses). Pure for tests.
+func isDolbyVisionP5(trackList, colormatrix string) bool {
+	if strings.EqualFold(strings.TrimSpace(colormatrix), "dolbyvision") {
+		return true
+	}
+	var tracks []struct {
+		Type     string `json:"type"`
+		Selected bool   `json:"selected"`
+		Profile  *int   `json:"dolby-vision-profile"`
+	}
+	if json.Unmarshal([]byte(trackList), &tracks) != nil {
+		return false
+	}
+	anyP5 := false
+	for _, t := range tracks {
+		if t.Type != "video" || t.Profile == nil || *t.Profile != 5 {
+			continue
+		}
+		if t.Selected {
+			return true
+		}
+		anyP5 = true
+	}
+	// No selected flag reported yet: a lone P5 video track still counts,
+	// but only when no other video track is selected instead.
+	for _, t := range tracks {
+		if t.Type == "video" && t.Selected {
+			return false
+		}
+	}
+	return anyP5
+}
+
+// dvVOReapplyNeeded: Android surface remount (rotation, PiP return)
+// makes mygo-player set vo=gpu again. Only that exact signature is
+// re-asserted; vo=null means the surface is gone and must be left alone.
+func dvVOReapplyNeeded(active, failed, voOverride bool, currentVO string) bool {
+	return active && !failed && !voOverride && currentVO == "gpu"
+}
+
+// resetDolbyVision restores the normal renderer before a reused engine
+// opens the next episode, so a P5 episode cannot leak gpu-next/soft
+// decode into a normal one.
+func (v *mpvVideo) resetDolbyVision(mode decodeMode) {
+	if v.dv.active {
+		_ = v.SetPropertyString("vo", "gpu")
+		_ = v.SetHWDec(mode.currentHWDecMode())
+	}
+	v.dv = dvP5State{}
+	v.dvMode = mode
+}
+
+// checkDolbyVisionP5 runs on the UI thread from state notifications,
+// throttled. It detects once per open, applies the P5 renderer, keeps
+// it applied across surface remounts, and reverts once on error.
+func (v *mpvVideo) checkDolbyVisionP5(snap mpv.Snapshot) {
+	if runtime.GOOS != "android" || v.live || v.dv.voOverride || v.dv.failed {
+		return
+	}
+	now := time.Now()
+	if snap.State == mpv.StateError {
+		if v.dv.active {
+			v.revertDolbyVision(snap)
+		}
+		return
+	}
+	switch snap.State {
+	case mpv.StatePlaying, mpv.StatePaused, mpv.StateBuffering:
+	default:
+		return
+	}
+	if now.Sub(v.dv.lastCheck) < 500*time.Millisecond {
+		return
+	}
+	v.dv.lastCheck = now
+	if v.dv.active {
+		if vo, err := v.GetPropertyString("vo"); err == nil &&
+			dvVOReapplyNeeded(v.dv.active, v.dv.failed, v.dv.voOverride, vo) {
+			if v.SetPropertyString("vo", "gpu-next") != nil {
+				v.revertDolbyVision(snap)
+			}
+		}
+		return
+	}
+	if v.dv.checked {
+		return
+	}
+	if v.dv.deadline.IsZero() {
+		v.dv.deadline = now.Add(10 * time.Second)
+	}
+	trackList, _ := v.GetPropertyString("track-list")
+	colormatrix, _ := v.GetPropertyString("video-params/colormatrix")
+	if trackList == "" && colormatrix == "" && now.Before(v.dv.deadline) {
+		return // demuxer has not reported tracks yet; retry throttled
+	}
+	v.dv.checked = true
+	if !isDolbyVisionP5(trackList, colormatrix) {
+		return
+	}
+	// Tone-map the reshaped HDR to the panel; bt.2390 is mpv's
+	// reference curve. target-colorspace-hint stays off: the Android
+	// GLES surface path does not reliably switch the display to HDR,
+	// and a wrong hint washes colours out.
+	_ = v.SetPropertyString("tone-mapping", "bt.2390")
+	if err := v.SetHWDec(mpv.HWDecNone); err != nil {
+		v.dv.failed = true
+		return
+	}
+	if err := v.SetPropertyString("vo", "gpu-next"); err != nil {
+		v.dv.failed = true
+		_ = v.SetHWDec(v.dvMode.currentHWDecMode())
+		return
+	}
+	v.dv.active = true
+}
+
+// revertDolbyVision returns to vo=gpu + the configured decode mode and
+// reopens the same stream at the current position, once. The normal
+// path shows wrong P5 colours but never a black screen.
+func (v *mpvVideo) revertDolbyVision(snap mpv.Snapshot) {
+	v.dv.active = false
+	v.dv.failed = true
+	v.dv.checked = true
+	_ = v.SetPropertyString("vo", "gpu")
+	_ = v.SetHWDec(v.dvMode.currentHWDecMode())
+	if v.dvURL == "" {
+		return
+	}
+	opts := v.dvOpts
+	opts.StartTime = snap.Position
+	opts.Paused = snap.Paused
+	_ = v.Player.Open(v.dvURL, opts)
+}

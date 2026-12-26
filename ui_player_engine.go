@@ -43,6 +43,14 @@ type mpvVideo struct {
 	cached  *ui.Signal[[]mpv.CacheRange]
 	buffer  rebufferPolicy
 	pipMu   sync.Mutex // serialize overlapping PiP enter/leave transitions
+	// Dolby Vision P5 renderer state (ui_player_dovi.go). dvURL/dvOpts
+	// remember the current open so a failed P5 switch can reopen the
+	// same stream on the normal renderer at the same position.
+	dv     dvP5State
+	dvMode decodeMode
+	dvURL  string
+	dvOpts mpv.OpenOptions
+	live   bool
 }
 
 func openVideo(win *mygo.Window, url string, autoplay, live bool, mode decodeMode) (videoEngine, error) {
@@ -65,7 +73,7 @@ func mpvOpenOptions(autoplay, live bool, network mygo.NetworkStatus) mpv.OpenOpt
 }
 
 func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode decodeMode) (*mpvVideo, error) {
-	v := &mpvVideo{}
+	v := &mpvVideo{dvMode: mode, dvURL: url, dvOpts: opts, live: live}
 	if !live {
 		v.cached = ui.NewSignalFunc([]mpv.CacheRange(nil), slices.Equal[[]mpv.CacheRange])
 	}
@@ -92,6 +100,7 @@ func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode
 			win.Update(func() {
 				if v.onState != nil {
 					snap := v.Snapshot()
+					v.checkDolbyVisionP5(snap)
 					if v.cached != nil {
 						v.cached.Set(snap.CachedRanges)
 						v.buffer.update(v.Player, snap, time.Now())

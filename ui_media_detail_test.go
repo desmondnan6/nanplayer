@@ -456,3 +456,21 @@ func TestResumeLabelAndMovieOverviewPrefix(t *testing.T) {
 		t.Fatalf("no resume label = %q", got)
 	}
 }
+
+// The label and the start position share detailResumeSeconds:
+// server ahead of local (watched elsewhere / fresh install) and
+// local ahead of server both resolve to the later point.
+func TestDetailResumeSecondsTakesLaterOfLocalAndServer(t *testing.T) {
+	d := &mediaDetailState{localResume: 300, detail: &mediaserver.Detail{ResumeSeconds: 1800}}
+	if got := detailResumeSeconds(d); got != 1800 {
+		t.Fatalf("server ahead: resume = %v, want 1800", got)
+	}
+	d.localResume, d.detail.ResumeSeconds = 1800, 300
+	if got := detailResumeSeconds(d); got != 1800 {
+		t.Fatalf("local ahead: resume = %v, want 1800", got)
+	}
+	d.detail = nil
+	if got := detailResumeSeconds(d); got != 1800 {
+		t.Fatalf("no server detail: resume = %v, want 1800", got)
+	}
+}

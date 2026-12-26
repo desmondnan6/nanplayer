@@ -28,14 +28,14 @@ type mediaDetailState struct {
 	session mediaserver.Session
 	item    mediaserver.Item // seed from the tapped poster, shown while loading
 
-	detail   *mediaserver.Detail
+	detail      *mediaserver.Detail
 	localResume float64 // local history position, label fallback
-	episodes []mediaserver.Item
-	busy     bool
-	err      string // detail load failure; the seed still renders
-	epErr    string // episode list failure, detail itself is fine
-	read     uint64
-	scroll   *ui.ScrollState
+	episodes    []mediaserver.Item
+	busy        bool
+	err         string // detail load failure; the seed still renders
+	epErr       string // episode list failure, detail itself is fine
+	read        uint64
+	scroll      *ui.ScrollState
 
 	// Favorite toggle: state shown is the server's (detail
 	// UserData.IsFavorite, then the toggle response), never a guess.
@@ -499,16 +499,25 @@ func detailOverviewText(d *mediaDetailState, item mediaserver.Item) string {
 	return overviewPrefix(d, item) + overview
 }
 
+// detailResumeSeconds is the one resume point the detail page
+// promises: the later of local history and the server's saved
+// position. The play button label and the player's start position
+// both use it, so what the button says is where playback starts.
+func detailResumeSeconds(d *mediaDetailState) float64 {
+	resume := d.localResume
+	if d.detail != nil && d.detail.ResumeSeconds > resume {
+		resume = d.detail.ResumeSeconds
+	}
+	return resume
+}
+
 // resumeLabel is the play button text: 继续播放 HH:MM:SS when the
 // server reports a resume point on a playable item.
 func resumeLabel(d *mediaDetailState, item mediaserver.Item) string {
 	if !item.Playable {
 		return ""
 	}
-	resume := d.localResume
-	if d.detail != nil && d.detail.ResumeSeconds > resume {
-		resume = d.detail.ResumeSeconds
-	}
+	resume := detailResumeSeconds(d)
 	if resume < 1 {
 		return ""
 	}

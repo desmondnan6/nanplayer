@@ -76,6 +76,10 @@ func streamPiPFrames(ctx context.Context, video *mpvVideo, revision uint64, w, h
 	if err != nil || video.SetPropertyString("vo", "null") != nil {
 		return false
 	}
+	// PiP frame streaming owns vo until it returns; the Dolby Vision
+	// P5 check must not re-assert gpu-next over vo=null/libmpv.
+	video.dv.voOverride = true
+	defer func() { video.dv.voOverride = false }()
 	defer video.SetPropertyString("vo", "libmpv")
 	if video.SetPropertyString("vf", fmt.Sprintf("lavfi=[scale=%d:%d:flags=fast_bilinear]", w, h)) != nil {
 		return false

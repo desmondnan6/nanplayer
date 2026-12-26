@@ -221,6 +221,14 @@ func (s *shell) switchDecodeMode(p *playerState, mode decodeMode) {
 	p.softFallbackUsed = mode == decodeSoftware
 	s.saveSetting(settingDecodeMode, string(mode))
 	if v := p.mpv(); v != nil {
+		if v.dv.active && mode != decodeSoftware {
+			// The user explicitly chose hardware decoding; that ends
+			// the P5 renderer (zero-copy frames cannot be reshaped).
+			v.dv.active = false
+			v.dv.checked = true
+			_ = v.SetPropertyString("vo", "gpu")
+		}
+		v.dvMode = mode
 		_ = v.SetHWDec(mode.currentHWDecMode())
 	}
 	p.streamInfoLabel = ""

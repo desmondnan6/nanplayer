@@ -306,6 +306,12 @@ func (s *shell) openMediaPlayerSelected(d *mediaDetailState, seriesID, title str
 	}
 	p.presetSubOff = d.subOff
 	p.forceStartZero = restart
+	// Start where the detail button promised: max(local, server).
+	// Only for the detail item itself — tapping another episode
+	// card must not inherit this item's resume point.
+	if !restart && index >= 0 && index < len(episodes) && episodes[index].ID == d.item.ID {
+		p.startPos = detailResumeSeconds(d)
+	}
 	if d.subPicked {
 		p.presetSubPicked = true
 		p.presetSubIndex = d.subSel
@@ -445,7 +451,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 		case p.mediaSession != nil:
 			var savedPosition float64
 			opened, savedPosition, err = s.playback.OpenMediaWithAudioAndSource(ctx, *p.mediaSession, ep.ID, p.mediaAudioIndex, p.mediaSourceID)
-			if !keepStartPosition {
+			if !keepStartPosition && savedPosition > startPosition {
 				startPosition = savedPosition
 			}
 			if p.forceStartZero {
@@ -548,12 +554,18 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	p.subAutoDone = false
 	p.streamInfoLabel = ""
 	if video, ok := p.player.(*mpvVideo); ok {
+		// A P5 episode's gpu-next/soft-decode must not leak into the
+		// next episode; detection re-arms for the new open.
+		video.resetDolbyVision(p.decodeMode)
+		video.live = p.live
+		video.dvURL = opened.URL
+		video.dvOpts = mpvOpenOptions(autoplay, p.live, mygo.Network.Status())
 		if softRetry {
 			// The reused engine is still in software mode from the
 			// fallback; restore the configured decode mode.
 			_ = video.SetHWDec(p.decodeMode.currentHWDecMode())
 		}
-		if err := video.Open(opened.URL, mpvOpenOptions(autoplay, p.live, mygo.Network.Status())); err != nil {
+		if err := video.Open(opened.URL, video.dvOpts); err != nil {
 			p.openErr = playerErrorText(err)
 			s.setPlaybackInactive(true)
 			return
