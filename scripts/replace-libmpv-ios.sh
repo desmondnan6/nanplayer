@@ -10,14 +10,46 @@ ipa="${1:-}"
 xcfw="${2:-}"
 [ -n "$ipa" ] && [ -n "$xcfw" ] || die "usage: replace-libmpv-ios.sh <ipa> <Libmpv.xcframework dir>"
 [ -f "$ipa" ] || die "IPA not found: $ipa"
-[ -d "$xcfw" ] || die "xcframework not found: $xcfw"
-bin=$(find "$xcfw" -path '*iphoneos*/Libmpv.framework/Libmpv' -type f | head -1)
-[ -n "$bin" ] || die "no iphoneos Libmpv binary under $xcfw"
+[ -e "$xcfw" ] || die "xcframework not found: $xcfw"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# Accept the xcframework dir, a parent dir holding it (the CI cache
+# dir), or the .zip the build script emits. Cache restore layout has
+# bitten before; normalize here instead of trusting the caller.
+if [ -f "$xcfw" ]; then
+  mkdir -p "$work/xcfw"
+  unzip -q "$xcfw" -d "$work/xcfw" || die "unzip xcframework failed: $xcfw"
+  xcfw="$work/xcfw"
+elif [ ! -d "$xcfw/Libmpv.framework" ] && [ -d "$xcfw/Libmpv.xcframework" ]; then
+  xcfw="$xcfw/Libmpv.xcframework"
+elif [ -f "$xcfw/Libmpv.xcframework.zip" ] && [ ! -d "$xcfw/Libmpv.xcframework" ]; then
+  unzip -q "$xcfw/Libmpv.xcframework.zip" -d "$work/xcfw" \
+    || die "unzip cached xcframework failed"
+  xcfw="$work/xcfw"
+fi
+echo "replace-libmpv-ios: xcframework tree under $xcfw:"
+find "$xcfw" | head -100
+# xcodebuild -create-xcframework names the device slice ios-arm64,
+# never iphoneos (that is only the SDK name). Match every layout we
+# have seen, device slices only, never the simulator.
+bin=""
+for pat in \
+  '*/ios-arm64/Libmpv.framework/Libmpv' \
+  '*/ios-arm64_*/Libmpv.framework/Libmpv' \
+  '*iphoneos*/Libmpv.framework/Libmpv' \
+  '*/Libmpv.framework/Libmpv'
+do
+  bin=$(find "$xcfw" -path "$pat" -type f ! -path '*simulator*' | head -1)
+  [ -n "$bin" ] && break
+done
+if [ -z "$bin" ]; then
+  echo "replace-libmpv-ios: find results under $xcfw:" >&2
+  find "$xcfw" >&2
+  die "no iphoneos Libmpv binary under $xcfw"
+fi
 echo "replace-libmpv-ios: using $bin"
 archs=$(xcrun lipo -archs "$bin") || die "lipo failed on $bin"
 [ "$archs" = arm64 ] || die "Libmpv archs '$archs', want arm64"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 # Fail loudly if this is not the gpu-next render build. Write strings
 # to a file first: piping into grep -q can SIGPIPE strings and, under
 # pipefail, fail silently even on a match.
