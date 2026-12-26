@@ -651,7 +651,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
 				if video, ok := player.(*mpvVideo); ok {
 					if diag := video.diagText(); diag != "" {
-						p.playDiag = diag
+						p.playDiag = diag + "\n客户端标识: " + mediaserver.ClientIdentity()
 					}
 				}
 				player.Destroy()
