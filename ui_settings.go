@@ -992,7 +992,7 @@ func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.settings.updateCtx = ctx
-	s.settings.updateProgress = 0
+	s.settings.updateProgress = -1 // no bytes yet: show 正在下载… not a fake 0%
 	s.settings.updateCancel = cancel
 	s.settings.notice = ""
 	go logging.Guard("startUpdateDownload", func() {
@@ -1022,11 +1022,15 @@ func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 		})
 		if err != nil {
 			notice := "下载失败，稍后再试"
-			if errors.Is(err, app.ErrUpdateChecksum) {
+			switch {
+			case errors.Is(err, app.ErrUpdateChecksum):
 				notice = "无法验证安装包的 SHA-256 校验值，已停止安装"
-			}
-			if errors.Is(err, app.ErrUpdateNotReady) {
+			case errors.Is(err, app.ErrUpdateTimeout):
+				notice = "下载超时，已自动换源重试仍失败。检查网络后点「下载并安装」重试"
+			case errors.Is(err, app.ErrUpdateNotReady):
 				notice = "更新包还没准备好或网络不通，稍后再试"
+			case errors.Is(err, app.ErrUpdateUnavailable):
+				notice = "下载失败：所有下载源都连不上。检查网络后点「下载并安装」重试"
 			}
 			s.finishUpdate(ctx, err, notice)
 			return
