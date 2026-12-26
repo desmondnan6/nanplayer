@@ -13,7 +13,11 @@ import (
 // render purple/green through the normal vo=gpu + MediaCodec zero-copy
 // path. libplacebo (vo=gpu-next) reads the RPU and reshapes them to
 // HDR/SDR, but only from decoded frames, so P5 needs software decoding.
-// Android only, P5 only; every other stream keeps the existing path.
+// P5 only; every other stream keeps the existing path. Android switches
+// to vo=gpu-next. iOS renders through the libmpv render API (vo=libmpv,
+// gl_video) and mygo-player exposes no UIView for gpu-next's ios context,
+// so iOS keeps vo and only forces software decoding + tone mapping, so
+// decoded frames carry the RPU side data into the renderer.
 // Reference: PEK TV's DV renderer (detect profile, reopen/switch once
 // with gpu-next + hwdec=no). Here the switch is in place and a failure
 // reverts once to the normal renderer instead of black-screening.
@@ -74,7 +78,9 @@ func dvVOReapplyNeeded(active, failed, voOverride bool, currentVO string) bool {
 // decode into a normal one.
 func (v *mpvVideo) resetDolbyVision(mode decodeMode) {
 	if v.dv.active {
-		_ = v.SetPropertyString("vo", "gpu")
+		if runtime.GOOS == "android" {
+			_ = v.SetPropertyString("vo", "gpu")
+		}
 		_ = v.SetHWDec(mode.currentHWDecMode())
 	}
 	v.dv = dvP5State{}
@@ -85,7 +91,7 @@ func (v *mpvVideo) resetDolbyVision(mode decodeMode) {
 // throttled. It detects once per open, applies the P5 renderer, keeps
 // it applied across surface remounts, and reverts once on error.
 func (v *mpvVideo) checkDolbyVisionP5(snap mpv.Snapshot) {
-	if runtime.GOOS != "android" || v.live || v.dv.voOverride || v.dv.failed {
+	if (runtime.GOOS != "android" && runtime.GOOS != "ios") || v.live || v.dv.voOverride || v.dv.failed {
 		return
 	}
 	now := time.Now()
@@ -105,6 +111,9 @@ func (v *mpvVideo) checkDolbyVisionP5(snap mpv.Snapshot) {
 	}
 	v.dv.lastCheck = now
 	if v.dv.active {
+		if runtime.GOOS != "android" {
+			return // iOS: vo never switched, nothing to re-assert
+		}
 		if vo, err := v.GetPropertyString("vo"); err == nil &&
 			dvVOReapplyNeeded(v.dv.active, v.dv.failed, v.dv.voOverride, vo) {
 			if v.SetPropertyString("vo", "gpu-next") != nil {
@@ -137,10 +146,12 @@ func (v *mpvVideo) checkDolbyVisionP5(snap mpv.Snapshot) {
 		v.dv.failed = true
 		return
 	}
-	if err := v.SetPropertyString("vo", "gpu-next"); err != nil {
-		v.dv.failed = true
-		_ = v.SetHWDec(v.dvMode.currentHWDecMode())
-		return
+	if runtime.GOOS == "android" {
+		if err := v.SetPropertyString("vo", "gpu-next"); err != nil {
+			v.dv.failed = true
+			_ = v.SetHWDec(v.dvMode.currentHWDecMode())
+			return
+		}
 	}
 	v.dv.active = true
 }
@@ -152,7 +163,9 @@ func (v *mpvVideo) revertDolbyVision(snap mpv.Snapshot) {
 	v.dv.active = false
 	v.dv.failed = true
 	v.dv.checked = true
-	_ = v.SetPropertyString("vo", "gpu")
+	if runtime.GOOS == "android" {
+		_ = v.SetPropertyString("vo", "gpu")
+	}
 	_ = v.SetHWDec(v.dvMode.currentHWDecMode())
 	if v.dvURL == "" {
 		return
