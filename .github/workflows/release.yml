@@ -29,6 +29,11 @@ on:
 permissions:
   contents: write
 
+# 同一 tag 只跑一轮发版，防止手动重跑与 tag 触发撞车把 APK/SHA 搅混。
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   MYGO_VERSION: v1.0.0-beta.14
 
@@ -172,23 +177,93 @@ jobs:
           path: release-assets/
           if-no-files-found: error
 
-  publish:
-    name: Publish release assets
-    needs: [android-apk, ios-ipa]
+  # 安卓先发：APK 一好就挂 Release（SHA256SUMS 先只含 APK 一行，应用内
+  # 更新只查 APK 那行），不等 macOS 排队。iOS 好了再补 IPA 并把
+  # SHA256SUMS 刷成双行。iOS 排队被取消时安卓版已经能更新，不用整轮重跑。
+  publish-android:
+    name: Publish Android release
+    needs: [android-apk]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # 用 pattern 匹配任意 attempt：Re-run failed jobs 时 attempt 变了，
+      # 上一轮成功的安卓 artifact 还叫旧后缀，按当前 attempt 找会找不到。
       - uses: actions/download-artifact@v4
         with:
-          name: nanplayer-android-${{ github.sha }}-${{ github.run_attempt }}
-          path: release-assets
-      - uses: actions/download-artifact@v4
-        with:
-          name: nanplayer-ios-${{ github.sha }}-${{ github.run_attempt }}
+          pattern: nanplayer-android-${{ github.sha }}-*
+          merge-multiple: true
           path: release-assets
 
-      # SHA256SUMS 覆盖 APK + IPA 两个附件，应用内更新靠它校验 APK。
-      - name: Generate SHA256SUMS
+      - name: Generate SHA256SUMS (APK)
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cd release-assets
+          version="${TAG#v}"
+          test -f "nanplayer-v$version.apk"
+          sha256sum "nanplayer-v$version.apk" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -la
+
+      - name: Attach APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cd release-assets
+          version="${TAG#v}"
+          notes="Android：nanplayer-v$version.apk，固定签名包，可覆盖升级。iOS：nanplayer-v$version.ipa，未签名，用 Sideloadly 和免费 Apple 账号自签安装，7 天续签（IPA 打包完成后补上）。SHA256SUMS 为校验文件。"
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | sort || true)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            for wrong in "NanPlayer-v$version.apk" "NanPlayer-v$version.ipa" \
+                "nanplayer-$version.apk" "nanplayer-$version.ipa" SHA256SUMS.txt; do
+              gh release delete-asset "$TAG" "$wrong" --yes 2>/dev/null || true
+            done
+            gh release edit "$TAG" --title "NanPlayer $TAG" --notes "$notes"
+            # 整轮重跑时 Release 上可能已有 IPA：把它的校验行带上，
+            # 别让单行 SHA256SUMS 把双行版降回去。
+            if grep -Fx "nanplayer-v$version.ipa" <<< "$assets" && [ ! -f "nanplayer-v$version.ipa" ]; then
+              gh release download "$TAG" --pattern "nanplayer-v$version.ipa" --dir .
+              sha256sum "nanplayer-v$version.apk" "nanplayer-v$version.ipa" > SHA256SUMS
+              sha256sum -c SHA256SUMS
+            fi
+            gh release upload "$TAG" "nanplayer-v$version.apk" SHA256SUMS --clobber
+          else
+            gh release create "$TAG" "nanplayer-v$version.apk" SHA256SUMS \
+              --title "NanPlayer $TAG" \
+              --notes "$notes"
+          fi
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)
+          echo "$assets"
+          grep -Fx "nanplayer-v$version.apk" <<< "$assets"
+          grep -Fx "SHA256SUMS" <<< "$assets"
+
+  publish-ios:
+    name: Publish iOS asset
+    needs: [ios-ipa, publish-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # APK 直接从已发布的 Release 拉：保证双行 SHA 里的 APK 校验与线上
+      # 附件必然一致，也不怕 Re-run failed jobs 后 attempt 后缀对不上。
+      - name: Download published APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          mkdir -p release-assets
+          version="${TAG#v}"
+          gh release download "$TAG" --pattern "nanplayer-v$version.apk" --dir release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nanplayer-ios-${{ github.sha }}-*
+          merge-multiple: true
+          path: release-assets
+
+      # SHA256SUMS 刷成 APK + IPA 双行，覆盖安卓先发时的单行版。
+      - name: Generate SHA256SUMS (APK + IPA)
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
@@ -200,11 +275,7 @@ jobs:
           sha256sum -c SHA256SUMS
           ls -la
 
-      # 附件名是应用内更新的契约：只能是小写 nanplayer-v<版本>.apk/.ipa
-      # + SHA256SUMS。Release 已存在（手动建过/重跑补传）时先删掉历史
-      # 错名附件（NanPlayer-v*.apk、SHA256SUMS.txt 等）并校正标题/说明，
-      # 再覆盖上传；不存在才创建。说明里写明固定签名，绝不写 debug。
-      - name: Attach assets to release
+      - name: Attach IPA to release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -212,19 +283,9 @@ jobs:
         run: |
           cd release-assets
           version="${TAG#v}"
+          gh release upload "$TAG" "nanplayer-v$version.ipa" SHA256SUMS --clobber
           notes="Android：nanplayer-v$version.apk，固定签名包，可覆盖升级。iOS：nanplayer-v$version.ipa，未签名，用 Sideloadly 和免费 Apple 账号自签安装，7 天续签。SHA256SUMS 为校验文件。"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            for wrong in "NanPlayer-v$version.apk" "NanPlayer-v$version.ipa" \
-                "nanplayer-$version.apk" "nanplayer-$version.ipa" SHA256SUMS.txt; do
-              gh release delete-asset "$TAG" "$wrong" --yes 2>/dev/null || true
-            done
-            gh release edit "$TAG" --title "NanPlayer $TAG" --notes "$notes"
-            gh release upload "$TAG" "nanplayer-v$version.apk" "nanplayer-v$version.ipa" SHA256SUMS --clobber
-          else
-            gh release create "$TAG" "nanplayer-v$version.apk" "nanplayer-v$version.ipa" SHA256SUMS \
-              --title "NanPlayer $TAG" \
-              --notes "$notes"
-          fi
+          gh release edit "$TAG" --title "NanPlayer $TAG" --notes "$notes"
           assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)
           echo "$assets"
           for want in "nanplayer-v$version.apk" "nanplayer-v$version.ipa" SHA256SUMS; do
