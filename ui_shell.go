@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -29,7 +30,14 @@ const (
 const tabPageBottomPadding = 96
 
 type shell struct {
-	win      *mygo.Window
+	win *mygo.Window
+	// uiCtx is the mounted view's context, captured in view(). Async
+	// completions post through it when there is no window (tests):
+	// running them on their own goroutine instead raced the frame
+	// being built and corrupted mygo's context stack (pop panic in
+	// the media-library pagination test). Atomic because view()
+	// stores it on the UI thread while completions load it off-thread.
+	uiCtx    atomic.Pointer[ui.Context]
 	svc      *app.Service
 	playback *playback.Service
 	tab      int
@@ -143,12 +151,28 @@ func (s *shell) action(fn func()) func() {
 	}
 }
 
+// dispatch runs fn on the UI thread: through the window in the app,
+// through the mounted view's context when there is no window (tests,
+// where Context.Post queues it for the next frame), and inline only
+// before any view has mounted.
+func (s *shell) dispatch(fn func()) {
+	if s.win != nil {
+		s.win.Update(fn)
+		return
+	}
+	if c := s.uiCtx.Load(); c != nil {
+		c.Post(fn)
+		return
+	}
+	fn()
+}
+
 func (s *shell) update(fn func()) {
-	if s.win == nil {
+	if s.win == nil && s.uiCtx.Load() == nil {
 		fn()
 		return
 	}
-	s.win.Update(s.action(fn))
+	s.dispatch(s.action(fn))
 }
 
 // updateIf runs fn on the UI thread and rebuilds only when fn
@@ -162,11 +186,7 @@ func (s *shell) updateIf(fn func() bool) {
 			s.refresh()
 		}
 	}
-	if s.win == nil {
-		run()
-		return
-	}
-	s.win.Update(run)
+	s.dispatch(run)
 }
 
 // updateAll is update() plus a form rebuild, for async form
@@ -176,11 +196,7 @@ func (s *shell) updateAll(fn func()) {
 		fn()
 		s.refreshAll()
 	}
-	if s.win == nil {
-		run()
-		return
-	}
-	s.win.Update(run)
+	s.dispatch(run)
 }
 
 func keepScroll(state **ui.ScrollState) *ui.ScrollState {
@@ -192,11 +208,12 @@ func keepScroll(state **ui.ScrollState) *ui.ScrollState {
 
 func (s *shell) view() {
 	c := ui.Current()
+	s.uiCtx.Store(c)
 	if !s.serversRead && s.svc != nil {
 		s.serversRead = true
 		s.loadMediaServers(&s.private)
 		// Update check at startup; a new version pops the
-		// 发现新版本 sheet once per version (and shows on the
+		// 发现新版本 sheet on every launch (and shows on the
 		// 设置 → 检查更新 row). If the user is already in the
 		// player/detail/a form it waits for a tab page instead
 		// of interrupting playback or typing.

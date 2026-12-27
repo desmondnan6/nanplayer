@@ -52,8 +52,9 @@ const settingAutoNext = "playback.autoNext"
 const settingAspectMode = "playback.aspectMode"
 
 // settingUpdatePrompted stores the version the startup update popup
-// last showed, so the same version only pops up once; a newer
-// release pops up again. The 设置 → 检查更新 badge stays regardless.
+// last showed. It does not gate the popup: a pending update pops up
+// on every launch (忽略 dismisses it for that launch only). The
+// 设置 → 检查更新 badge stays regardless.
 const settingUpdatePrompted = "update.promptedVersion"
 
 // Update check modes: silent refreshes the badge only, manual (from
@@ -778,8 +779,8 @@ func (s *shell) updateRow() {
 
 // The first settings visit checks silently. A manual check can open
 // details only if the user is still on the page that requested them.
-// The startup check pops the update sheet over the tab pages, once
-// per version.
+// The startup check pops the update sheet over the tab pages on
+// every launch while an update is pending.
 func (s *shell) startUpdateCheck(mode int) {
 	if s.settings.checkingUpdate {
 		return
@@ -825,7 +826,7 @@ func (s *shell) finishUpdateCheck(info app.UpdateInfo, err error, showDetails bo
 }
 
 // finishStartupUpdateCheck shows the 发现新版本 popup when the
-// startup check finds a new version that has not popped up before.
+// startup check finds a new version, on every launch.
 // If the user already jumped into the player/detail/a form, the
 // popup waits until they are back on a tab page.
 func (s *shell) finishStartupUpdateCheck(info app.UpdateInfo, err error, prompted string) {
@@ -858,7 +859,8 @@ func (s *shell) updatePopupEligible() bool {
 }
 
 // maybeShowUpdatePopup promotes a pending startup popup to visible
-// and records the version as prompted, so it shows only once.
+// and records the version as prompted (record only; see
+// settingUpdatePrompted).
 func (s *shell) maybeShowUpdatePopup() {
 	if !s.settings.updatePending || s.settings.updatePopup {
 		return

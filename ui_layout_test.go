@@ -927,7 +927,7 @@ func TestUpdateBadgeAndAboutShareRelease(t *testing.T) {
 	}
 }
 
-func TestStartupUpdatePopupOncePerVersion(t *testing.T) {
+func TestStartupUpdatePopupEveryLaunch(t *testing.T) {
 	s := fakeShell() // home tab
 	info := app.UpdateInfo{HasUpdate: true, HasPackage: true, LatestVersion: "9.9.9", Notes: "新版说明"}
 	s.finishStartupUpdateCheck(info, nil, "")
@@ -935,16 +935,23 @@ func TestStartupUpdatePopupOncePerVersion(t *testing.T) {
 		t.Fatal("startup check should pop the update sheet and record the version")
 	}
 	tt := ui.NewTester(s.view, 390, 844)
-	if !tt.HasExactText("发现新版本") || !tt.HasExactText("稍后") {
-		t.Fatalf("popup should show title and 稍后： %v", tt.Texts())
+	if !tt.HasExactText("发现新版本") || !tt.HasExactText("忽略") {
+		t.Fatalf("popup should show title and 忽略： %v", tt.Texts())
 	}
-	if err := tt.Click("稍后"); err != nil || s.settings.updatePopup || tt.HasExactText("发现新版本") {
-		t.Fatalf("稍后 should dismiss the popup: %v", err)
+	if err := tt.Click("忽略"); err != nil || s.settings.updatePopup || tt.HasExactText("发现新版本") {
+		t.Fatalf("忽略 should dismiss the popup: %v", err)
 	}
-	// Same version already prompted (persisted): no popup next launch.
+	// Same version already prompted (persisted): the popup still
+	// shows on the next launch until the user updates (never forced:
+	// 忽略 always dismisses it for this launch).
 	s.finishStartupUpdateCheck(info, nil, "9.9.9")
-	if s.settings.updatePopup || s.settings.updatePending {
-		t.Fatal("same version must not pop up again")
+	if !s.settings.updatePopup {
+		t.Fatal("same version should pop up again on the next launch")
+	}
+	s.refresh() // finishStartupUpdateCheck normally runs inside s.update
+	tt.Frame()
+	if err := tt.Click("忽略"); err != nil || s.settings.updatePopup || tt.HasExactText("发现新版本") {
+		t.Fatalf("忽略 should dismiss the repeated popup: %v", err)
 	}
 	// A newer version pops up again.
 	info.LatestVersion = "9.9.10"
