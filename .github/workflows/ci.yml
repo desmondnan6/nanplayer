@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# 网页分目录同步一次发版会连推几个中间提交，旧的 CI 直接取消，
+# 只验最后一个完整提交，避免中间状态刷失败邮件。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   go-check:
     runs-on: ubuntu-latest
