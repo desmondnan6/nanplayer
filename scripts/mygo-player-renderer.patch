@@ -1,0 +1,148 @@
+diff -ruN a/internal/mpv/types.go b/internal/mpv/types.go
+--- a/internal/mpv/types.go	2026-12-27 00:42:57.771899225 +0000
++++ b/internal/mpv/types.go	2026-12-27 00:43:01.967793405 +0000
+@@ -104,6 +104,10 @@
+ 	RenderParamSWFormat           RenderParamType = 18
+ 	RenderParamSWStride           RenderParamType = 19
+ 	RenderParamSWPointer          RenderParamType = 20
++	// RenderParamRenderer selects "gpu" or "gpu-next" (mpv master,
++	// client API 2.7). Older libmpv ignores unknown params only if
++	// it does not reject them, so only pass it where master is bundled.
++	RenderParamRenderer RenderParamType = 23
+ )
+ 
+ // RenderUpdateFrame indicates a new frame should be rendered.
+diff -ruN a/player.go b/player.go
+--- a/player.go	2026-12-27 00:42:57.773538859 +0000
++++ b/player.go	2026-12-27 00:43:01.968450923 +0000
+@@ -337,6 +337,7 @@
+ 
+ 	// Apply extra options sorted for deterministic ordering.
+ 	customLavfOpts := false
++	rendererName := ""
+ 	if len(opt.ExtraOptions) > 0 {
+ 		keys := slices.Sorted(maps.Keys(opt.ExtraOptions))
+ 		for _, k := range keys {
+@@ -346,6 +347,12 @@
+ 			if k == "hwdec" {
+ 				hwdec = HWDecMode(opt.ExtraOptions[k])
+ 			}
++			if k == "nanplayer-renderer" {
++				// Not an mpv option: selects the render-API renderer
++				// ("gpu" / "gpu-next") at context creation (iOS).
++				rendererName = opt.ExtraOptions[k]
++				continue
++			}
+ 			if err := client.SetOptionString(k, opt.ExtraOptions[k]); err != nil {
+ 				return nil, fmt.Errorf("player: set extra option %s: %w", k, err)
+ 			}
+@@ -402,7 +409,7 @@
+ 		},
+ 	}
+ 
+-	tex, renderer, err := newRenderer(client, p.notifyFrame)
++	tex, renderer, err := newRenderer(client, p.notifyFrame, rendererName)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff -ruN a/renderer_android.go b/renderer_android.go
+--- a/renderer_android.go	2026-12-27 00:42:57.774281635 +0000
++++ b/renderer_android.go	2026-12-27 00:43:01.968565405 +0000
+@@ -111,7 +111,7 @@
+ 	attach  io.Closer
+ }
+ 
+-func newRenderer(client *mpv.Client, onFrame func()) (*native.Texture, frameRenderer, error) {
++func newRenderer(client *mpv.Client, onFrame func(), _ string) (*native.Texture, frameRenderer, error) {
+ 	surf, err := mobilempv.NewSurface()
+ 	if err != nil {
+ 		return nil, nil, fmt.Errorf("player: create Android video surface: %w", err)
+diff -ruN a/renderer_darwin.go b/renderer_darwin.go
+--- a/renderer_darwin.go	2026-12-27 00:42:57.774367755 +0000
++++ b/renderer_darwin.go	2026-12-27 00:43:01.968695490 +0000
+@@ -393,7 +393,7 @@
+ 	return &image.RGBA{Pix: pix, Stride: rowBytes, Rect: image.Rect(0, 0, w, h)}, true
+ }
+ 
+-func newRenderer(client *mpv.Client, _ func()) (*native.Texture, frameRenderer, error) {
++func newRenderer(client *mpv.Client, _ func(), _ string) (*native.Texture, frameRenderer, error) {
+ 	if err := initDarwinGL(); err != nil {
+ 		return nil, nil, fmt.Errorf("player: macOS OpenGL/IOSurface init failed: %w", err)
+ 	}
+diff -ruN a/renderer_desktop_sw.go b/renderer_desktop_sw.go
+--- a/renderer_desktop_sw.go	2026-12-27 00:42:57.774531831 +0000
++++ b/renderer_desktop_sw.go	2026-12-27 00:43:01.968755681 +0000
+@@ -21,7 +21,7 @@
+ 	return ""
+ }
+ 
+-func newRenderer(client *mpv.Client, onFrame func()) (*native.Texture, frameRenderer, error) {
++func newRenderer(client *mpv.Client, onFrame func(), _ string) (*native.Texture, frameRenderer, error) {
+ 	r, err := newSWRenderer(client, onFrame)
+ 	if err != nil {
+ 		return nil, nil, err
+diff -ruN a/renderer_ios.go b/renderer_ios.go
+--- a/renderer_ios.go	2026-12-27 00:42:57.774634806 +0000
++++ b/renderer_ios.go	2026-12-27 00:43:05.209998137 +0000
+@@ -299,8 +299,9 @@
+ }
+ 
+ type iosRenderer struct {
+-	client    *mpv.Client
+-	tex       *native.Texture
++	client       *mpv.Client
++	tex          *native.Texture
++	rendererName string // "gpu" (default) or "gpu-next" (DV P5)
+ 	viewImage ui.ImageSource
+ 
+ 	renderWorker
+@@ -489,12 +490,12 @@
+ 	return &image.RGBA{Pix: pix, Stride: rowBytes, Rect: image.Rect(0, 0, w, h)}, true
+ }
+ 
+-func newRenderer(client *mpv.Client, _ func()) (*native.Texture, frameRenderer, error) {
++func newRenderer(client *mpv.Client, _ func(), rendererName string) (*native.Texture, frameRenderer, error) {
+ 	if err := initIOSGL(); err != nil {
+ 		return nil, nil, fmt.Errorf("player: iOS OpenGLES/IOSurface init failed: %w", err)
+ 	}
+ 	tex := native.NewTexture()
+-	r := &iosRenderer{client: client, tex: tex}
++	r := &iosRenderer{client: client, tex: tex, rendererName: rendererName}
+ 	r.viewImage = newSampledTexture(r, tex, tex.Frame)
+ 	if err := r.start(false, r.run); err != nil {
+ 		return nil, nil, err
+@@ -547,12 +548,23 @@
+ 		GetProcAddress: iosGL.getProcAddrCB,
+ 	}
+ 	adv := int32(1)
++	// mpv master defaults the render API to gpu-next/libplacebo,
++	// which crashes on iOS GLES in NanPlayer v0.2.43 playback.
++	// Keep the known-good gpu (gl_video) renderer unless the app
++	// explicitly asks for gpu-next (Dolby Vision P5 channel).
++	rendererName := r.rendererName
++	if rendererName == "" {
++		rendererName = "gpu"
++	}
++	rendererBytes := append([]byte(rendererName), 0)
+ 	createParams := []mpv.RenderParam{
+ 		{Type: mpv.RenderParamAPIType, Data: unsafe.Pointer(&apiTypeOpenGL[0])},
+ 		{Type: mpv.RenderParamOpenGLInitParams, Data: unsafe.Pointer(&initParams)},
++		{Type: mpv.RenderParamRenderer, Data: unsafe.Pointer(&rendererBytes[0])},
+ 		{Type: mpv.RenderParamAdvancedControl, Data: unsafe.Pointer(&adv)},
+ 		{Type: mpv.RenderParamInvalid},
+ 	}
++	defer runtime.KeepAlive(rendererBytes)
+ 	rctx, err := mpv.NewRenderContext(r.client, createParams)
+ 	runtime.KeepAlive(&initParams)
+ 	runtime.KeepAlive(&adv)
+diff -ruN a/renderer_other.go b/renderer_other.go
+--- a/renderer_other.go	2026-12-27 00:42:57.774709909 +0000
++++ b/renderer_other.go	2026-12-27 00:43:01.968806337 +0000
+@@ -18,6 +18,6 @@
+ 
+ func defaultAudioOutput() string { return "" }
+ 
+-func newRenderer(_ *mpv.Client, _ func()) (*native.Texture, frameRenderer, error) {
++func newRenderer(_ *mpv.Client, _ func(), _ string) (*native.Texture, frameRenderer, error) {
+ 	return nil, nil, fmt.Errorf("player: renderer not implemented on %s: %w", runtime.GOOS, errors.ErrUnsupported)
+ }

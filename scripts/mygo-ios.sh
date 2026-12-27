@@ -1,7 +1,26 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+project_dir=$PWD
 
+# Patch a temporary copy of mygo-player: select the render-API
+# renderer explicitly (gpu for normal playback, gpu-next only for
+# the DV P5 channel). mpv master Libmpv defaults to gpu-next,
+# which crashed iOS playback in v0.2.43. Same pattern as
+# scripts/mygo-android.sh; go.mod/go.sum stay untouched.
+go mod download github.com/arixbit/mygo-player
+player_dir=$(go list -m -f '{{.Dir}}' github.com/arixbit/mygo-player)
+patch_work=$(mktemp -d)
+trap 'rm -rf "$patch_work"' EXIT
+cp -R "$player_dir" "$patch_work/player"
+chmod -R u+w "$patch_work/player"
+patch -fs -d "$patch_work/player" -p1 < "$project_dir/scripts/mygo-player-renderer.patch"
+cp go.mod "$patch_work/app.mod"
+cp go.sum "$patch_work/app.sum"
+go mod edit -modfile="$patch_work/app.mod" \
+    -replace="github.com/arixbit/mygo-player=$patch_work/player"
+
+GOFLAGS="${GOFLAGS:+$GOFLAGS }-modfile=$patch_work/app.mod" \
 XCODE_XCCONFIG_FILE="$PWD/scripts/ios-device.xcconfig" mygo build -platform ios
 
 version=$(plutil -extract version raw mygo.json)

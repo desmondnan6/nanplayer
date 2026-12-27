@@ -27,6 +27,9 @@ cp -R "$player_dir" "$work/player"
 chmod -R u+w "$work/player"
 # Keep range reads active after seeks and start them sooner on slow streams.
 patch -fs -d "$work/player" -p1 < "$project_dir/scripts/mygo-player-range.patch"
+# Intercept the nanplayer-renderer extra option (iOS renderer
+# selection); Android ignores the name but must not pass it to mpv.
+patch -fs -d "$work/player" -p1 < "$project_dir/scripts/mygo-player-renderer.patch"
 
 # Build against the temporary copies without editing go.mod or go.sum.
 cp go.mod "$work/app.mod"
