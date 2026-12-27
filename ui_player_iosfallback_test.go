@@ -87,3 +87,33 @@ func TestIOSDoviVariant(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenWatchdogDue(t *testing.T) {
+	if !openWatchdogDue(true, false, false, false, false) {
+		t.Fatal("wedged engine must fire watchdog")
+	}
+	for _, tc := range []struct {
+		name                              string
+		same, ready, err, closing, bgPaus bool
+	}{
+		{"replaced engine", false, false, false, false, false},
+		{"already ready", true, true, false, false, false},
+		{"already errored", true, false, true, false, false},
+		{"closing", true, false, false, true, false},
+		{"background paused", true, false, false, false, true},
+	} {
+		if openWatchdogDue(tc.same, tc.ready, tc.err, tc.closing, tc.bgPaus) {
+			t.Fatalf("%s must not fire watchdog", tc.name)
+		}
+	}
+	safe := iosSafeVariant(30 * time.Second)
+	if safe.dovi || safe.probe || !safe.noAccel || safe.start != 30*time.Second {
+		t.Fatalf("safe variant shape: %+v", safe)
+	}
+	if safe.extra["nanplayer-renderer"] != "gpu" {
+		t.Fatalf("safe variant must use gpu renderer: %+v", safe.extra)
+	}
+	if openWatchdogTimeout <= 0 || openWatchdogTimeout > 30*time.Second {
+		t.Fatalf("watchdog timeout out of range: %v", openWatchdogTimeout)
+	}
+}

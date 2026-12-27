@@ -241,3 +241,31 @@ func lastMPVDiagTail(n int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// openWatchdogTimeout bounds "正在打开…": no Ready and no error
+// within this window means the engine is wedged (v0.2.46: after a
+// crash + auto-disabled restore, playback sat on a black
+// 正在打开… screen indefinitely — the probe's clear path only
+// runs on state notifications, which stop arriving when the
+// demuxer stalls, and no other timeout existed).
+const openWatchdogTimeout = 12 * time.Second
+
+// openWatchdogDue is the pure decision: fire only while this exact
+// engine is still attached, not ready, error-free and not closing.
+func openWatchdogDue(sameEngine, ready, hasError, closing, backgroundPaused bool) bool {
+	return sameEngine && !ready && !hasError && !closing && !backgroundPaused
+}
+
+// iosSafeVariant is the watchdog retry route: hardware decode on
+// the safe gpu renderer, direct (no range bridge), small cache.
+func iosSafeVariant(start time.Duration) mpvVariant {
+	return mpvVariant{
+		label: "看门狗·硬解直连", noAccel: true, start: start,
+		extra: map[string]string{
+			"nanplayer-renderer":     "gpu",
+			"demuxer-max-bytes":      "64MiB",
+			"demuxer-max-back-bytes": "16MiB",
+			"cache-secs":             "30",
+		},
+	}
+}

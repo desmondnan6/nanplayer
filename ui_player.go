@@ -106,6 +106,9 @@ type playerState struct {
 	// engine's sanitized log tail for the failure screen.
 	iosAttempt int
 	playDiag   string
+	// openWatchdogUsed: the 12s open watchdog already spent its one
+	// safe-route retry for this episode (ui_player_iosfallback.go).
+	openWatchdogUsed bool
 	// 顺序播放 / 片头片尾 prefs, loaded at launch, toggled in the
 	// playback menu and persisted.
 	autoNext         bool
@@ -576,6 +579,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	softRetry := p.softFallbackUsed
 	p.softFallbackUsed = false
 	p.iosAttempt = 0
+	p.openWatchdogUsed = false
 	p.playDiag = ""
 	p.autoSkippedTo = 0
 	p.introSkipDone = false
@@ -591,8 +595,12 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 				p.player = nil
 			}
 			if p.player == nil {
-				if s.doviRestoreEnabled() {
-					doviMarkerArm() // arm before any suspect frame renders
+				// Arm the crash marker only for the confirmed-P5
+				// gpu-next channel. The suspect probe runs on the
+				// safe gpu renderer; arming there made any probe
+				// crash disable restore for no reason.
+				if pre == dvP5 && s.doviRestoreEnabled() {
+					doviMarkerArm()
 				}
 				start := time.Duration(p.startPos * float64(time.Second))
 				variant := iosProbeVariant(start)
@@ -710,7 +718,27 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	if video, ok := player.(*mpvVideo); ok && video.dvSoft {
 		go func() {
 			time.Sleep(15 * time.Second)
-			doviMarkerClear()
+			// Only clear if this engine is still the live one;
+			// an unconditional clear could wipe a marker armed
+			// by a newer P5 engine in the meantime.
+			s.update(func() {
+				if s.player == p && p.player == player && p.engineGeneration == engineGeneration {
+					doviMarkerClear()
+				}
+			})
+		}()
+	}
+	// Open watchdog (iOS): an engine that never reaches Ready and
+	// never errors (probe waiting on track-list notifications that
+	// stop arriving, demuxer stall) used to sit on 正在打开…
+	// forever. After the timeout, retry once on the safe route,
+	// then fail visibly with diagnostics. See iosfallback.
+	if runtime.GOOS == "ios" && isMPVVideo(player) && !p.live {
+		go func() {
+			time.Sleep(openWatchdogTimeout)
+			s.update(func() {
+				s.openWatchdogFired(p, player, engineGeneration)
+			})
 		}()
 	}
 	player.OnState(func(st videoplayer.State) {
@@ -860,6 +888,49 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			p.controlsChanged.Notify()
 		}
 	})
+}
+
+// openWatchdogFired runs on the UI thread openWatchdogTimeout after
+// an iOS engine attached. Still not Ready and no error: the engine
+// is wedged. Retry once on the safe route (HW + gpu, direct); a
+// second timeout fails visibly with diagnostics + retry button
+// instead of an endless black 正在打开… screen.
+func (s *shell) openWatchdogFired(p *playerState, player videoEngine, engineGeneration uint64) {
+	same := s.player == p && p.player == player && p.engineGeneration == engineGeneration
+	if !openWatchdogDue(same, p.vp.Ready, p.vp.Error != "" || p.openErr != "", p.closing, p.backgroundPaused) {
+		return
+	}
+	if p.opened == nil || s.win == nil {
+		return
+	}
+	// Whatever channel wedged, its crash marker must not leak into
+	// the next launch and disable restore again.
+	doviMarkerClear()
+	if video, ok := player.(*mpvVideo); ok {
+		if diag := video.diagText(); diag != "" {
+			p.playDiag = diag + "\n客户端标识: " + mediaserver.ClientIdentity()
+		}
+	}
+	play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+	pos := time.Duration(p.startPos * float64(time.Second))
+	if p.vp.Position > pos {
+		pos = p.vp.Position
+	}
+	player.Destroy()
+	p.player = nil
+	p.opening = false
+	if !p.openWatchdogUsed {
+		p.openWatchdogUsed = true
+		if next, err := openVideoVariant(s.win, p.opened.URL, play, p.live, p.decodeMode, iosSafeVariant(pos)); err == nil && isMPVVideo(next) {
+			s.attachEngine(p, next, play)
+			s.refresh()
+			return
+		} else if next != nil {
+			next.Destroy()
+		}
+	}
+	p.openErr = "播放打开超时，已自动换路重试仍失败，检查网络后重试"
+	s.refresh()
 }
 
 // The seek bar, controls and danmaku update independently of video layout.
