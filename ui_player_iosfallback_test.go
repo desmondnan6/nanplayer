@@ -2,9 +2,9 @@ package main
 
 import (
 	"errors"
-	"time"
 	"strings"
 	"testing"
+	"time"
 
 	mpv "github.com/arixbit/mygo-player"
 )
@@ -69,10 +69,18 @@ func TestIOSDoviVariant(t *testing.T) {
 	if v.extra["tone-mapping"] != "bt.2390" {
 		t.Fatalf("dovi variant tone-mapping: %+v", v.extra)
 	}
+	if v.extra["nanplayer-renderer"] != "gpu" {
+		t.Fatalf("dovi variant renderer must stay on safe gpu: %+v", v.extra)
+	}
 	// The normal ladder must never start on the P5 channel.
 	for _, variant := range iosMPVVariants(decodeAuto, false) {
 		if variant.dovi {
 			t.Fatalf("normal ladder leaked dovi variant: %+v", variant)
+		}
+		// Normal playback must not request gpu-next: it crashed
+		// iOS playback in v0.2.43 (openMPV defaults it to gpu).
+		if variant.extra["nanplayer-renderer"] == "gpu-next" {
+			t.Fatalf("normal ladder leaked gpu-next: %+v", variant)
 		}
 	}
 }

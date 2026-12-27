@@ -1,10 +1,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
-	"time"
 	"strings"
 	"sync"
+	"time"
 
 	mpv "github.com/arixbit/mygo-player"
 )
@@ -39,8 +41,18 @@ func iosDoviVariant(start time.Duration) mpvVariant {
 		dovi:  true,
 		start: start,
 		extra: map[string]string{
-			"tone-mapping":     "bt.2390",
-			"hdr-compute-peak": "no",
+			// v0.2.43 device evidence: normal HEVC hardware
+			// playback was fine, but this P5 soft-decode channel
+			// crashed with the mpv-master default gpu-next
+			// renderer. Keep the known-good gpu renderer here
+			// too until gpu-next + soft P5 frames are proven on
+			// device; colours stay unreshaped rather than crash.
+			"nanplayer-renderer":     "gpu",
+			"tone-mapping":           "bt.2390",
+			"hdr-compute-peak":       "no",
+			"demuxer-max-bytes":      "64MiB",
+			"demuxer-max-back-bytes": "16MiB",
+			"cache-secs":             "30",
 		},
 	}
 }
@@ -83,10 +95,28 @@ type mpvDiag struct {
 	lines []string
 }
 
+// mpvDiagPath is where the iOS mpv log tail is persisted so a
+// native crash during playback still leaves evidence the next
+// launch can show on the failure screen.
+func mpvDiagPath() string {
+	return filepath.Join(os.TempDir(), "nanplayer-mpv-diag.log")
+}
+
 func (d *mpvDiag) add(level, prefix, text string) {
 	line := strings.TrimSpace(prefix + ": " + text)
 	if line == ":" || line == "" {
 		return
+	}
+	// Persist sanitized lines as they arrive: a native crash
+	// (e.g. in the renderer) kills the process before any
+	// failure UI can show the in-memory tail.
+	if f, err := os.OpenFile(mpvDiagPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		if st, err := f.Stat(); err == nil && st.Size() > 64<<10 {
+			_ = f.Truncate(0)
+			_, _ = f.Seek(0, 0)
+		}
+		_, _ = f.WriteString(sanitizeMPVText(line) + "\n")
+		_ = f.Close()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

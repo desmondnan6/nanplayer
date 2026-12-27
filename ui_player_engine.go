@@ -1,8 +1,10 @@
 package main
 
 import (
+	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,7 +67,19 @@ type mpvVideo struct {
 func (v *mpvVideo) diagText() string {
 	tail := v.diag.tail(5)
 	if tail == "" {
-		return ""
+		// No log this session: show the persisted tail from a
+		// previous (possibly crashed) playback instead.
+		if data, err := os.ReadFile(mpvDiagPath()); err == nil {
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if len(lines) > 5 {
+				lines = lines[len(lines)-5:]
+			}
+			tail = strings.Join(lines, "\n")
+		}
+		if tail == "" {
+			return ""
+		}
+		return "[上次播放日志] " + tail
 	}
 	if v.variantLabel != "" {
 		return "[" + v.variantLabel + "] " + tail
@@ -122,6 +136,14 @@ func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode
 	var onLog func(level, prefix, text string)
 	if runtime.GOOS == "ios" {
 		extra["screenshot-sw"] = "yes"
+		// mpv master Libmpv defaults the render API to
+		// gpu-next/libplacebo, which crashed iOS playback in
+		// v0.2.43. Normal playback keeps the known-good gpu
+		// (gl_video) renderer; only the DV P5 variant overrides
+		// this to gpu-next (ui_player_iosfallback.go).
+		if extra["nanplayer-renderer"] == "" {
+			extra["nanplayer-renderer"] = "gpu"
+		}
 		// Keep the log tail so an iOS startup failure shows the
 		// real mpv reason (sanitized) instead of a generic guess.
 		v.diag = &mpvDiag{}
