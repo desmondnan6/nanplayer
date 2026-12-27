@@ -293,18 +293,21 @@ type StreamInfo struct {
 	Codec    string
 
 	// Video.
-	Width, Height  int
-	FrameRate      float64
-	BitRate        int64  // bits per second, any kind
-	VideoRange     string // "HDR", "Dolby Vision", "SDR", ...
-	Profile        string // "Main 10", "DTS-HD MA", ...
-	Level          float64
-	AspectRatio    string // "16:9"
-	Interlaced     *bool  // nil when the server did not say
-	ColorPrimaries string
-	ColorSpace     string
-	ColorTransfer  string
-	PixelFormat    string
+	Width, Height        int
+	FrameRate            float64
+	BitRate              int64  // bits per second, any kind
+	VideoRange           string // "HDR", "Dolby Vision", "SDR", ...
+	VideoRangeType       string // raw server value: "HDR10", "DOVI", "DOVIWithHDR10", ...
+	DvProfile            *int   // Dolby Vision profile (5 = no HDR10 base layer), nil if unreported
+	ExtendedVideoSubtype string // Emby: e.g. DoviProfile5
+	Profile              string // "Main 10", "DTS-HD MA", ...
+	Level                float64
+	AspectRatio          string // "16:9"
+	Interlaced           *bool  // nil when the server did not say
+	ColorPrimaries       string
+	ColorSpace           string
+	ColorTransfer        string
+	PixelFormat          string
 
 	// Audio.
 	ChannelLayout string // "5.1(side)"
@@ -1284,26 +1287,29 @@ func mediaSourceInfoOf(src rawSource) MediaSourceInfo {
 		info.Streams = append(info.Streams, StreamInfo{
 			Index: st.Index,
 			Kind:  kind, Title: title, Language: language,
-			Codec:          strings.TrimSpace(st.Codec),
-			Width:          st.Width,
-			Height:         st.Height,
-			FrameRate:      frameRate,
-			BitRate:        st.BitRate,
-			VideoRange:     videoRange,
-			Profile:        strings.TrimSpace(st.Profile),
-			Level:          st.Level,
-			AspectRatio:    strings.TrimSpace(st.AspectRatio),
-			Interlaced:     st.IsInterlaced,
-			ColorPrimaries: strings.TrimSpace(st.ColorPrimaries),
-			ColorSpace:     strings.TrimSpace(st.ColorSpace),
-			ColorTransfer:  strings.TrimSpace(st.ColorTransfer),
-			PixelFormat:    strings.TrimSpace(st.PixelFormat),
-			ChannelLayout:  strings.TrimSpace(st.ChannelLayout),
-			Channels:       st.Channels,
-			SampleRate:     st.SampleRate,
-			External:       st.IsExternal,
-			Default:        st.IsDefault,
-			Forced:         st.IsForced,
+			Codec:                strings.TrimSpace(st.Codec),
+			Width:                st.Width,
+			Height:               st.Height,
+			FrameRate:            frameRate,
+			BitRate:              st.BitRate,
+			VideoRange:           videoRange,
+			VideoRangeType:       strings.TrimSpace(st.VideoRangeType),
+			DvProfile:            st.DvProfile,
+			ExtendedVideoSubtype: strings.TrimSpace(st.ExtendedVideoSubtype),
+			Profile:              strings.TrimSpace(st.Profile),
+			Level:                st.Level,
+			AspectRatio:          strings.TrimSpace(st.AspectRatio),
+			Interlaced:           st.IsInterlaced,
+			ColorPrimaries:       strings.TrimSpace(st.ColorPrimaries),
+			ColorSpace:           strings.TrimSpace(st.ColorSpace),
+			ColorTransfer:        strings.TrimSpace(st.ColorTransfer),
+			PixelFormat:          strings.TrimSpace(st.PixelFormat),
+			ChannelLayout:        strings.TrimSpace(st.ChannelLayout),
+			Channels:             st.Channels,
+			SampleRate:           st.SampleRate,
+			External:             st.IsExternal,
+			Default:              st.IsDefault,
+			Forced:               st.IsForced,
 		})
 	}
 	return info
@@ -1996,12 +2002,14 @@ type rawStream struct {
 	DeliveryURL  string `json:"deliveryurl"`
 
 	// Video stream technical fields for the detail meta line.
-	Width            int     `json:"width"`
-	Height           int     `json:"height"`
-	RealFrameRate    float64 `json:"realframerate"`
-	AverageFrameRate float64 `json:"averageframerate"`
-	VideoRange       string  `json:"videorange"`
-	VideoRangeType   string  `json:"videorangetype"`
+	Width                int     `json:"width"`
+	Height               int     `json:"height"`
+	RealFrameRate        float64 `json:"realframerate"`
+	AverageFrameRate     float64 `json:"averageframerate"`
+	VideoRange           string  `json:"videorange"`
+	VideoRangeType       string  `json:"videorangetype"`
+	DvProfile            *int    `json:"dvprofile"`
+	ExtendedVideoSubtype string  `json:"extendedvideosubtype"`
 
 	// Technical fields for the detail page's media-info cards.
 	// IsInterlaced is a pointer so "server did not say" stays
