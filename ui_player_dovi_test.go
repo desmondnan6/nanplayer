@@ -63,3 +63,32 @@ func TestDVVOReapplyNeeded(t *testing.T) {
 		}
 	}
 }
+
+func TestDVPreDetectOf(t *testing.T) {
+	five, eight := 5, 8
+	mk := func(st mediaStreamMeta) []mediaVersionStreams {
+		st.kind = "video"
+		return []mediaVersionStreams{{id: "v1", streams: []mediaStreamMeta{st}}}
+	}
+	cases := []struct {
+		name string
+		in   []mediaVersionStreams
+		file string
+		want dvPreDetect
+	}{
+		{"dvprofile5", mk(mediaStreamMeta{dvProfile: &five}), "", dvP5},
+		{"dvprofile8", mk(mediaStreamMeta{dvProfile: &eight}), "", dvNotP5},
+		{"bare dovi", mk(mediaStreamMeta{rangeType: "DOVI"}), "", dvP5},
+		{"dovi hdr10", mk(mediaStreamMeta{rangeType: "DOVIWithHDR10"}), "", dvNotP5},
+		{"hdr10", mk(mediaStreamMeta{rangeType: "HDR10", videoRange: "HDR"}), "", dvNotP5},
+		{"emby subtype", mk(mediaStreamMeta{subtype: "DoviProfile5"}), "", dvP5},
+		{"dv no profile", mk(mediaStreamMeta{videoRange: "Dolby Vision"}), "", dvSuspect},
+		{"filename hint", nil, "Movie.2024.DV.HDR.mkv", dvSuspect},
+		{"unknown", nil, "Movie.mkv", dvUnknown},
+	}
+	for _, c := range cases {
+		if got := dvPreDetectOf(c.in, "v1", c.file); got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}

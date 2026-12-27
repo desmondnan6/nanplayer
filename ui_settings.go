@@ -1157,6 +1157,9 @@ func (s *shell) playbackSheet() {
 		s.switchOptRow("杜比视界颜色还原（P5）", &s.settings.doviRestore, func(on bool) {
 			s.saveSetting(settingDoviRestore, on)
 		})
+		if tail := lastMPVDiagTail(5); tail != "" {
+			ui.Text("上次播放日志（截图可发）\n"+tail).Style(style.FontSize(11), style.TextColor(colMuted), style.MaxLines(7))
+		}
 		ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(10, 0, 0, 0)).Children(func() {
 			fieldLabel("解码方式（自动/硬解为硬件解码，失败自动回退软解）")
 			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {

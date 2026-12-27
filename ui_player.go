@@ -544,6 +544,27 @@ func (s *shell) applyOpenedEpisode(p *playerState, opened *playback.Opened, star
 
 // iOS cannot create another GLES context in the background. While its
 // sample layer is active, load the next episode into the existing player.
+
+// dvPreDetectOpened classifies the opened stream before any engine
+// touches it (iOS only matters; Android detection already works).
+func dvPreDetectOpened(opened *playback.Opened) dvPreDetect {
+	if opened == nil {
+		return dvUnknown
+	}
+	var versions []mediaVersionStreams
+	for _, v := range opened.MediaVersions {
+		mv := mediaVersionStreams{id: v.ID}
+		for _, st := range v.Streams {
+			mv.streams = append(mv.streams, mediaStreamMeta{
+				kind: st.Kind, dvProfile: st.DvProfile, subtype: st.ExtendedVideoSubtype,
+				rangeType: st.VideoRangeType, videoRange: st.VideoRange,
+			})
+		}
+		versions = append(versions, mv)
+	}
+	return dvPreDetectOf(versions, opened.MediaSourceID, opened.Filename)
+}
+
 func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	if s.win == nil {
 		p.openErr = "播放器还没准备好"
@@ -560,6 +581,32 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	p.introSkipDone = false
 	p.subAutoDone = false
 	p.streamInfoLabel = ""
+	// iOS pre-detection: confirmed P5 opens straight into the soft
+	// restore channel, suspect DV into a soft probe — videotoolbox
+	// must never touch a P5 frame (v0.2.45 crashed in HW first).
+	if runtime.GOOS == "ios" && !p.live {
+		if pre := dvPreDetectOpened(opened); pre == dvP5 || pre == dvSuspect {
+			if old, ok := p.player.(*mpvVideo); ok && !(pre == dvP5 && old.dvSoft) {
+				old.Destroy()
+				p.player = nil
+			}
+			if p.player == nil {
+				if s.doviRestoreEnabled() {
+					doviMarkerArm() // arm before any suspect frame renders
+				}
+				start := time.Duration(p.startPos * float64(time.Second))
+				variant := iosProbeVariant(start)
+				if pre == dvP5 {
+					variant = iosDoviVariant(start, s.doviRestoreEnabled())
+				}
+				if player, err := openVideoVariant(s.win, opened.URL, autoplay, p.live, p.decodeMode, variant); err == nil && isMPVVideo(player) {
+					s.attachEngine(p, player, autoplay)
+					return
+				}
+				// fall through to the normal engine below
+			}
+		}
+	}
 	if video, ok := p.player.(*mpvVideo); ok {
 		// A P5 episode's gpu-next/soft-decode must not leak into the
 		// next episode; detection re-arms for the new open.
@@ -639,6 +686,21 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			}
 			// P5 channel failed to open: normal engine, wrong
 			// colours but never a black screen / dead player.
+			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, mpvVariant{start: pos}); err == nil {
+				s.attachEngine(p, next, play)
+				s.refresh()
+			}
+		}
+	}
+	if video, ok := player.(*mpvVideo); ok && video.probe {
+		video.onProbeClear = func(pos time.Duration, paused bool) {
+			if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing || p.opened == nil {
+				return
+			}
+			doviMarkerClear() // not P5: probe did its job
+			play := !paused && p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+			player.Destroy()
+			p.player = nil
 			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, mpvVariant{start: pos}); err == nil {
 				s.attachEngine(p, next, play)
 				s.refresh()

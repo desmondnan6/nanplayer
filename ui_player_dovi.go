@@ -164,6 +164,10 @@ func (v *mpvVideo) checkDolbyVisionP5(snap mpv.Snapshot) {
 	}
 	v.dv.checked = true
 	if !isDolbyVisionP5(trackList, colormatrix) {
+		if v.probe && v.onProbeClear != nil {
+			v.probe = false
+			v.onProbeClear(snap.Position, snap.Paused)
+		}
 		return
 	}
 	// Tone-map the reshaped HDR to the panel; bt.2390 is mpv's
@@ -213,4 +217,82 @@ func (v *mpvVideo) revertDolbyVision(snap mpv.Snapshot) {
 	opts.StartTime = snap.Position
 	opts.Paused = snap.Paused
 	_ = v.Player.Open(v.dvURL, opts)
+}
+
+// Pre-playback P5 detection from server metadata. v0.2.45 crashed
+// while still showing HW: videotoolbox touched P5 frames before
+// track-list detection could switch engines. So iOS decides BEFORE
+// the engine opens, from MediaStreams fields (Jellyfin DvProfile /
+// VideoRangeType, Emby ExtendedVideoSubtype / VideoRange).
+type dvPreDetect int
+
+const (
+	dvUnknown dvPreDetect = iota // no metadata: normal path, in-play detection
+	dvNotP5                      // metadata says HDR10/SDR/DV-with-base: normal HW
+	dvSuspect                    // Dolby Vision without profile: soft probe first
+	dvP5                         // confirmed Profile 5: soft+gpu-next directly
+)
+
+// dvPreDetectOf classifies the chosen media version's video stream.
+// filename is a hint only (网盘/direct files carry DV in the name).
+func dvPreDetectOf(versions []mediaVersionStreams, sourceID, filename string) dvPreDetect {
+	for _, v := range versions {
+		if sourceID != "" && v.id != sourceID {
+			continue
+		}
+		for _, st := range v.streams {
+			if st.kind != "video" {
+				continue
+			}
+			if st.dvProfile != nil {
+				if *st.dvProfile == 5 {
+					return dvP5
+				}
+				return dvNotP5 // DV 7/8 has an HDR10 base layer
+			}
+			sub := strings.ToLower(st.subtype)
+			if strings.Contains(sub, "profile5") || strings.Contains(sub, "dovip5") {
+				return dvP5
+			}
+			rangeType := strings.ToUpper(strings.TrimSpace(st.rangeType))
+			switch {
+			case rangeType == "DOVI":
+				return dvP5 // Jellyfin: bare DOVI = no HDR10 fallback (P5)
+			case strings.HasPrefix(rangeType, "DOVI"):
+				return dvNotP5 // DOVIWithHDR10 etc. carry a base layer
+			case rangeType == "HDR10" || rangeType == "HDR10PLUS" || rangeType == "HLG" || rangeType == "SDR":
+				return dvNotP5
+			}
+			vr := strings.ToLower(st.videoRange)
+			if strings.Contains(vr, "dolby") || strings.Contains(vr, "dovi") {
+				return dvSuspect
+			}
+			if vr != "" {
+				return dvNotP5
+			}
+		}
+		if sourceID != "" {
+			break
+		}
+	}
+	name := strings.ToLower(filename)
+	for _, hint := range []string{"dovi", "dolby vision", "dolbyvision", ".dv.", " dv ", "profile 5", "profile5"} {
+		if strings.Contains(name, hint) {
+			return dvSuspect
+		}
+	}
+	return dvUnknown
+}
+
+type mediaVersionStreams struct {
+	id      string
+	streams []mediaStreamMeta
+}
+
+type mediaStreamMeta struct {
+	kind       string
+	dvProfile  *int
+	subtype    string
+	rangeType  string
+	videoRange string
 }

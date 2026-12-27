@@ -61,6 +61,8 @@ type mpvVideo struct {
 	// onDolbyVisionP5 recreates the engine as the iOS P5 channel;
 	// set by the shell in attachEngine. UI thread only.
 	onDolbyVisionP5 func(pos time.Duration, paused bool)
+	probe           bool // iOS soft probe for suspect DV; onProbeClear switches back to HW
+	onProbeClear    func(pos time.Duration, paused bool)
 }
 
 // diagText is the sanitized log tail for the failure screen.
@@ -119,7 +121,7 @@ func mpvOpenOptions(autoplay, live bool, network mygo.NetworkStatus) mpv.OpenOpt
 }
 
 func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode decodeMode, variant mpvVariant) (*mpvVideo, error) {
-	v := &mpvVideo{dvMode: mode, dvURL: url, dvOpts: opts, live: live, variantLabel: variant.label, dvSoft: variant.dovi}
+	v := &mpvVideo{dvMode: mode, dvURL: url, dvOpts: opts, live: live, variantLabel: variant.label, dvSoft: variant.dovi, probe: variant.probe}
 	if !live {
 		v.cached = ui.NewSignalFunc([]mpv.CacheRange(nil), slices.Equal[[]mpv.CacheRange])
 	}

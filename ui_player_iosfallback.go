@@ -27,6 +27,7 @@ type mpvVariant struct {
 	extra   map[string]string
 	start   time.Duration // resume position for engine recreation
 	dovi    bool          // Dolby Vision P5 soft-decode channel
+	probe   bool          // soft probe: decide P5 before HW ever sees a frame
 }
 
 // iosDoviVariant is the iOS P5 channel: software decoding from open
@@ -210,4 +211,33 @@ func mpvErrorText(err error) string {
 		return "播放失败，检查网络后重试"
 	}
 	return "播放失败：" + detail
+}
+
+// iosProbeVariant: suspect Dolby Vision (no profile in metadata)
+// opens software-decoded on the safe gpu renderer. Detection then
+// either hands over to the P5 restore channel or, once cleared,
+// recreates the normal hardware engine. videotoolbox never touches
+// a possible P5 frame (v0.2.45 crashed in HW before detection).
+func iosProbeVariant(start time.Duration) mpvVariant {
+	return mpvVariant{
+		label: "软解探针", hwdec: mpv.HWDecNone, probe: true, start: start,
+		extra: map[string]string{
+			"nanplayer-renderer": "gpu",
+			"demuxer-max-bytes":  "64MiB", "demuxer-max-back-bytes": "16MiB", "cache-secs": "30",
+		},
+	}
+}
+
+// lastMPVDiagTail returns the persisted mpv log tail for the
+// settings/failure screens (screenshot-readable after a crash).
+func lastMPVDiagTail(n int) string {
+	data, err := os.ReadFile(mpvDiagPath())
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
