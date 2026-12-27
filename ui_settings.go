@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -49,6 +50,7 @@ const (
 )
 
 const settingAutoNext = "playback.autoNext"
+const settingDoviRestore = "playback.doviRestore"
 const settingAspectMode = "playback.aspectMode"
 
 // settingUpdatePrompted stores the version the startup update popup
@@ -100,6 +102,7 @@ type settingsState struct {
 	autoNext       bool
 	decode         int
 	autoSubtitle   bool
+	doviRestore    bool // 杜比视界 P5 颜色还原，默认开
 
 	aboutOpen bool
 	notice    string
@@ -120,7 +123,7 @@ func (s *shell) loadSettings() {
 	s.settings.err = ""
 	go logging.Guard("loadSettings", func() {
 		liveSources, err := s.svc.LiveSources()
-		protect, autoNext, autoSubtitle := false, true, true
+		protect, autoNext, autoSubtitle, doviRestore := false, true, true, true
 		danmakuAuto := true // 自动弹幕默认开，存过的关闭状态优先
 		danmakuAPI := ""
 		size := danmakuDefaultSize
@@ -141,6 +144,7 @@ func (s *shell) loadSettings() {
 			_, _ = s.svc.GetSetting(settingAutoNext, &autoNext)
 			_, _ = s.svc.GetSetting(settingDecodeMode, &decode)
 			_, _ = s.svc.GetSetting(settingAutoSubtitle, &autoSubtitle)
+			_, _ = s.svc.GetSetting(settingDoviRestore, &doviRestore)
 		}
 		s.update(func() {
 			s.settings.loading = false
@@ -158,6 +162,7 @@ func (s *shell) loadSettings() {
 			s.settings.autoNext = autoNext
 			s.settings.decode = decodeIndex(parseDecodeMode(decode))
 			s.settings.autoSubtitle = autoSubtitle
+			s.settings.doviRestore = doviRestore
 		})
 	})
 }
@@ -1149,6 +1154,9 @@ func (s *shell) playbackSheet() {
 		s.switchOptRow("自动开启字幕（优先简体中文）", &s.settings.autoSubtitle, func(on bool) {
 			s.saveSetting(settingAutoSubtitle, on)
 		})
+		s.switchOptRow("杜比视界颜色还原（P5）", &s.settings.doviRestore, func(on bool) {
+			s.saveSetting(settingDoviRestore, on)
+		})
 		ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(10, 0, 0, 0)).Children(func() {
 			fieldLabel("解码方式（自动/硬解为硬件解码，失败自动回退软解）")
 			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
@@ -1186,4 +1194,27 @@ func (s *shell) disclaimerBlock() {
 		ui.Text(disclaimerText).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(21), style.TextColor(colMuted), style.TextAlign(style.Center))
 		ui.Text(disclaimerPrivacy).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(21), style.TextColor(colMuted), style.TextAlign(style.Center))
 	})
+}
+
+// doviRestoreEnabled reads the P5 restore switch (default on).
+// First call per process consumes a leftover crash marker: if the
+// previous launch died inside the gpu-next P5 channel, restore is
+// turned off and saved, so playback stays safe until the user
+// re-enables it in settings.
+var doviMarkerOnce sync.Once
+
+func (s *shell) doviRestoreEnabled() bool {
+	enabled := true
+	if s.svc != nil {
+		_, _ = s.svc.GetSetting(settingDoviRestore, &enabled)
+	}
+	doviMarkerOnce.Do(func() {
+		if doviMarkerCrashed() && enabled {
+			enabled = false
+			s.saveSetting(settingDoviRestore, false)
+			s.settings.doviRestore = false
+			s.settings.notice = "上次杜比还原播放闪退，已自动关闭，可在设置里重新打开"
+		}
+	})
+	return enabled
 }

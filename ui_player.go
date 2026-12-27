@@ -625,9 +625,12 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				return
 			}
 			play := !paused && p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+			if s.doviRestoreEnabled() {
+				doviMarkerArm()
+			}
 			player.Destroy()
 			p.player = nil
-			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, iosDoviVariant(pos)); err == nil && isMPVVideo(next) {
+			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, iosDoviVariant(pos, s.doviRestoreEnabled())); err == nil && isMPVVideo(next) {
 				s.attachEngine(p, next, play)
 				s.refresh()
 				return
@@ -641,6 +644,12 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				s.refresh()
 			}
 		}
+	}
+	if video, ok := player.(*mpvVideo); ok && video.dvSoft {
+		go func() {
+			time.Sleep(15 * time.Second)
+			doviMarkerClear()
+		}()
 	}
 	player.OnState(func(st videoplayer.State) {
 		// OnState is on the UI thread. Position-only updates stay local to the slider and overlay.
@@ -940,6 +949,7 @@ func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool)
 	}
 	if p.player != nil && !keepEngine {
 		p.engineGeneration++
+		doviMarkerClear() // normal close: P5 channel did not crash
 		p.player.Destroy()
 		p.player = nil
 	}

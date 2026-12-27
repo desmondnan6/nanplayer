@@ -62,15 +62,18 @@ func TestMPVDiagTail(t *testing.T) {
 }
 
 func TestIOSDoviVariant(t *testing.T) {
-	v := iosDoviVariant(90 * time.Second)
+	v := iosDoviVariant(90*time.Second, true)
 	if v.hwdec != mpv.HWDecNone || !v.dovi || v.start != 90*time.Second {
 		t.Fatalf("dovi variant must soft-decode from open at resume pos: %+v", v)
 	}
-	if v.extra["tone-mapping"] != "bt.2390" {
+	if v.extra["tone-mapping"] != "clip" || v.extra["target-trc"] != "srgb" {
 		t.Fatalf("dovi variant tone-mapping: %+v", v.extra)
 	}
-	if v.extra["nanplayer-renderer"] != "gpu" {
-		t.Fatalf("dovi variant renderer must stay on safe gpu: %+v", v.extra)
+	if v.extra["nanplayer-renderer"] != "gpu-next" {
+		t.Fatalf("dovi restore must use gpu-next: %+v", v.extra)
+	}
+	if off := iosDoviVariant(0, false); off.extra["nanplayer-renderer"] != "gpu" {
+		t.Fatalf("restore off must use safe gpu: %+v", off.extra)
 	}
 	// The normal ladder must never start on the P5 channel.
 	for _, variant := range iosMPVVariants(decodeAuto, false) {

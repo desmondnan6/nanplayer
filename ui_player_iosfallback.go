@@ -34,27 +34,65 @@ type mpvVariant struct {
 // into the renderer) so decoded frames with RPU side data reach the
 // libmpv render API, whose gpu-next/libplacebo renderer (mpv master
 // Libmpv built in CI) reshapes IPTPQc2 to correct colours.
-func iosDoviVariant(start time.Duration) mpvVariant {
+// iosDoviVariant is the P5 restore channel. v0.2.43 crashed here
+// with gpu-next defaults; v0.2.45 keeps gpu-next (only libplacebo
+// reshapes IPTPQc2) but removes every heavy/ambiguous stage around
+// it: explicit SDR target (the render FBO is 8-bit; no HDR swapchain
+// negotiation), clip tone mapping, no peak computation, bilinear
+// scaling, no deband/dither/interpolation. A crash-marker file
+// (below) auto-disables this channel on the next launch if it
+// still crashes, falling back to the safe gpu renderer.
+func iosDoviVariant(start time.Duration, restore bool) mpvVariant {
+	renderer := "gpu"
+	if restore {
+		renderer = "gpu-next"
+	}
 	return mpvVariant{
 		label: "杜比P5软解",
 		hwdec: mpv.HWDecNone,
 		dovi:  true,
 		start: start,
 		extra: map[string]string{
-			// v0.2.43 device evidence: normal HEVC hardware
-			// playback was fine, but this P5 soft-decode channel
-			// crashed with the mpv-master default gpu-next
-			// renderer. Keep the known-good gpu renderer here
-			// too until gpu-next + soft P5 frames are proven on
-			// device; colours stay unreshaped rather than crash.
-			"nanplayer-renderer":     "gpu",
-			"tone-mapping":           "bt.2390",
+			"nanplayer-renderer":     renderer,
+			"tone-mapping":           "clip",
 			"hdr-compute-peak":       "no",
+			"target-trc":             "srgb",
+			"target-prim":            "bt.709",
+			"target-peak":            "100",
+			"scale":                  "bilinear",
+			"cscale":                 "bilinear",
+			"dscale":                 "bilinear",
+			"deband":                 "no",
+			"dither":                 "no",
+			"interpolation":          "no",
 			"demuxer-max-bytes":      "64MiB",
 			"demuxer-max-back-bytes": "16MiB",
 			"cache-secs":             "30",
 		},
 	}
+}
+
+// Crash marker for the gpu-next P5 channel: written before the
+// channel opens, cleared once it has played stably. If the app
+// dies inside the channel the marker survives; the next launch
+// sees it, disables restore and tells the user why.
+func doviCrashMarkerPath() string {
+	return filepath.Join(os.TempDir(), "nanplayer-dovi-gpunext.marker")
+}
+
+func doviMarkerArm() {
+	_ = os.WriteFile(doviCrashMarkerPath(), []byte("armed"), 0o600)
+}
+
+func doviMarkerClear() { _ = os.Remove(doviCrashMarkerPath()) }
+
+// doviMarkerCrashed reports (and consumes) a leftover marker.
+func doviMarkerCrashed() bool {
+	if _, err := os.Stat(doviCrashMarkerPath()); err != nil {
+		return false
+	}
+	doviMarkerClear()
+	return true
 }
 
 // iosMPVVariants is the retry order for goos=ios. The first entry is
