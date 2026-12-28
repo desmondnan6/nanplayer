@@ -143,6 +143,12 @@ func (s *shell) playbackForeground() {
 	if p := s.player; p != nil && p.backgroundPaused && !p.opening && p.playbackNeedsRecovery() {
 		s.recoverInterruptedPlayback(p)
 	}
+	// A wedged-but-unopened engine does not need recovery, but a
+	// watchdog timer that expired in the background was deferred:
+	// re-arm it now so the open cannot hang forever in foreground.
+	if p := s.player; p != nil && p.backgroundPaused {
+		s.maybeRearmOpenWatchdog(p)
+	}
 	if p := s.player; p != nil && resigned && !p.backgroundPaused {
 		p.updateScreenAwake(p.playRequested(), mygo.Power.KeepAwake)
 		s.loadPlaybackLevels(p)

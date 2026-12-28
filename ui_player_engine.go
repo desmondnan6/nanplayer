@@ -63,6 +63,11 @@ type mpvVideo struct {
 	onDolbyVisionP5 func(pos time.Duration, paused bool)
 	probe           bool // iOS soft probe for suspect DV; onProbeClear switches back to HW
 	onProbeClear    func(pos time.Duration, paused bool)
+	// lastState is the raw mpv state behind the latest onState:
+	// videoplayer.State merges Paused and Buffering into
+	// Ready+!Playing, but the open watchdog must tell a paused
+	// picture (opened) from buffering (not opened yet). UI thread.
+	lastState mpv.State
 }
 
 // diagText is the sanitized log tail for the failure screen.
@@ -172,6 +177,7 @@ func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool, mode
 			win.Update(func() {
 				if v.onState != nil {
 					snap := v.Snapshot()
+					v.lastState = snap.State
 					v.checkDolbyVisionP5(snap)
 					if v.cached != nil {
 						v.cached.Set(snap.CachedRanges)

@@ -242,22 +242,187 @@ func lastMPVDiagTail(n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// openWatchdogTimeout bounds "正在打开…": no Ready and no error
-// within this window means the engine is wedged (v0.2.46: after a
-// crash + auto-disabled restore, playback sat on a black
-// 正在打开… screen indefinitely — the probe's clear path only
-// runs on state notifications, which stop arriving when the
-// demuxer stalls, and no other timeout existed).
-const openWatchdogTimeout = 12 * time.Second
-
-// openWatchdogDue is the pure decision: fire only while this exact
-// engine is still attached, not ready, error-free and not closing.
-func openWatchdogDue(sameEngine, ready, hasError, closing, backgroundPaused bool) bool {
-	return sameEngine && !ready && !hasError && !closing && !backgroundPaused
+// Crash-marker ownership, generation-guarded. The marker file is
+// global, but several paths can clear it (15s stable timer, probe
+// clear, watchdog, episode finish, failed opens) while a newer P5
+// engine may already have armed it again. Each arm bumps the
+// generation; a clear carrying an older generation must not wipe
+// the newer arm. clearDoviMarker (no generation) is only for
+// paths that end the current episode/engine outright.
+func (p *playerState) armDoviMarker() uint64 {
+	p.doviMarkerGen++
+	p.doviMarkerArmed = true
+	doviMarkerArm()
+	return p.doviMarkerGen
 }
 
-// iosSafeVariant is the watchdog retry route: hardware decode on
-// the safe gpu renderer, direct (no range bridge), small cache.
+func (p *playerState) clearDoviMarker() {
+	if !p.doviMarkerArmed {
+		return
+	}
+	p.doviMarkerArmed = false
+	p.doviMarkerGen++
+	doviMarkerClear()
+}
+
+func (p *playerState) clearDoviMarkerGen(gen uint64) {
+	if !p.doviMarkerArmed || gen != p.doviMarkerGen {
+		return
+	}
+	p.clearDoviMarker()
+}
+
+// engineChannel is which decode route the attached engine is on.
+// Confirmed-P5 (dvSoft) and suspect-DV probe engines must never be
+// retried into hardware decode: videotoolbox touching a P5 frame
+// is the v0.2.45 crash. Every retry route keys off this.
+type engineChannel int
+
+const (
+	channelNormal   engineChannel = iota
+	channelProbe                  // suspect DV: soft probe, not yet cleared
+	channelDoviSoft               // confirmed P5: soft-decode channel
+)
+
+func (v *mpvVideo) channel() engineChannel {
+	switch {
+	case v.dvSoft:
+		return channelDoviSoft
+	case v.probe:
+		return channelProbe
+	default:
+		return channelNormal
+	}
+}
+
+func playerChannel(player videoEngine) engineChannel {
+	type channeler interface{ channel() engineChannel }
+	if c, ok := player.(channeler); ok {
+		return c.channel()
+	}
+	return channelNormal
+}
+
+// openWatchdogTimeout bounds "正在打开…": no picture, no progress
+// and no error within this window means the engine is wedged
+// (v0.2.46: after a crash + auto-disabled restore, playback sat
+// on a black 正在打开… screen indefinitely — the probe's clear
+// path only runs on state notifications, which stop arriving
+// when the demuxer stalls, and no other timeout existed).
+const openWatchdogTimeout = 12 * time.Second
+
+// openProgress is the per-engine evidence the watchdog judges by.
+// It is reset on every attach: p.vp is not (handoff keeps the old
+// position/duration on screen), so vp.Ready can be stale-true from
+// the previous engine, and Ready also covers Buffering — an
+// engine that reported Buffering once and then went silent used
+// to pass the watchdog forever. opened means this engine actually
+// produced picture (Playing/Paused/Ended, not Buffering);
+// progressed means position, download bytes or the cached range
+// advanced, or buffering notifications kept arriving into the
+// second half of the window (slow network, not wedged).
+type openProgress struct {
+	ready    bool // this engine reported Ready (incl. Buffering)
+	opened   bool // this engine reached Playing/Paused/Ended
+	pos      time.Duration
+	cacheEnd time.Duration
+	bytes    int64
+	hasBytes bool
+
+	armedAt     time.Time
+	lastNotify  time.Time
+	lastAdvance time.Time
+}
+
+func (o *openProgress) reset(now time.Time, pos time.Duration, bytes int64, hasBytes bool) {
+	*o = openProgress{
+		pos: pos, bytes: bytes, hasBytes: hasBytes,
+		armedAt: now, lastNotify: now, lastAdvance: now,
+	}
+}
+
+// rearm starts a fresh window from the current baselines after a
+// window that showed progress (or a background deferral).
+func (o *openProgress) rearm(now time.Time) {
+	o.armedAt = now
+	o.lastAdvance = now
+}
+
+// sample folds in position/cache/download evidence without
+// counting as a notification (the watchdog samples at fire time;
+// that sample itself must not look like liveness).
+func (o *openProgress) sample(now time.Time, ready, opened bool, pos, cacheEnd time.Duration, bytes int64, hasBytes bool) {
+	if ready {
+		o.ready = true
+	}
+	if opened {
+		o.opened = true
+	}
+	if pos > o.pos {
+		if pos > o.pos+500*time.Millisecond {
+			o.lastAdvance = now
+		}
+		o.pos = pos
+	}
+	if cacheEnd > o.cacheEnd {
+		if cacheEnd > o.cacheEnd+time.Second {
+			o.lastAdvance = now
+		}
+		o.cacheEnd = cacheEnd
+	}
+	if hasBytes {
+		if !o.hasBytes {
+			o.bytes, o.hasBytes = bytes, true
+		} else if bytes >= o.bytes+32<<10 {
+			// Baseline only moves on a meaningful jump, so a
+			// slow-but-real download still crosses it.
+			o.bytes = bytes
+			o.lastAdvance = now
+		}
+	}
+}
+
+// note is sample plus a state notification from this engine.
+func (o *openProgress) note(now time.Time, ready, opened bool, pos, cacheEnd time.Duration, bytes int64, hasBytes bool) {
+	o.lastNotify = now
+	o.sample(now, ready, opened, pos, cacheEnd, bytes, hasBytes)
+}
+
+func (o *openProgress) progressed() bool {
+	if o.opened || o.lastAdvance.After(o.armedAt) {
+		return true
+	}
+	// Buffering notifications still arriving in the second half
+	// of the window: the demuxer is alive, just slow.
+	return o.ready && o.lastNotify.After(o.armedAt.Add(openWatchdogTimeout/2))
+}
+
+type watchdogAction int
+
+const (
+	watchdogNone  watchdogAction = iota // opened/errored/replaced/closing
+	watchdogDefer                       // backgrounded: re-arm on foreground
+	watchdogRearm                       // progress: another window
+	watchdogFire                        // wedged: retry once, then error
+)
+
+// watchdogDecision is the pure decision at timer expiry.
+func watchdogDecision(sameEngine, opened, progressed, hasError, closing, backgroundPaused bool) watchdogAction {
+	switch {
+	case !sameEngine || opened || hasError || closing:
+		return watchdogNone
+	case backgroundPaused:
+		return watchdogDefer
+	case progressed:
+		return watchdogRearm
+	default:
+		return watchdogFire
+	}
+}
+
+// iosSafeVariant is the watchdog retry route for a normal engine:
+// hardware decode on the safe gpu renderer, direct (no range
+// bridge), small cache.
 func iosSafeVariant(start time.Duration) mpvVariant {
 	return mpvVariant{
 		label: "看门狗·硬解直连", noAccel: true, start: start,
@@ -268,4 +433,60 @@ func iosSafeVariant(start time.Duration) mpvVariant {
 			"cache-secs":             "30",
 		},
 	}
+}
+
+// iosWatchdogVariant is the watchdog retry route per channel.
+// A wedged P5/probe engine retries soft-decode on the safe gpu
+// renderer — never hardware (P5 frames), never gpu-next again
+// (that is the channel that just wedged). The probe retry stays
+// a probe so detection still runs and can hand over either way.
+func iosWatchdogVariant(ch engineChannel, start time.Duration) mpvVariant {
+	switch ch {
+	case channelDoviSoft:
+		v := iosDoviVariant(start, false)
+		v.label, v.noAccel = "看门狗·杜比软解直连", true
+		return v
+	case channelProbe:
+		v := iosProbeVariant(start)
+		v.label, v.noAccel = "看门狗·软解探针直连", true
+		return v
+	default:
+		return iosSafeVariant(start)
+	}
+}
+
+// iosErrorRetries is the startup-error retry list for P5/probe
+// engines, replacing the normal ladder whose first entries are
+// hardware decode. Bounded, soft-only, direct. The probe's last
+// retry keeps probe=true (dovi=false so attach wires both
+// handoffs) so a stream that finally opens still gets detected.
+func iosErrorRetries(ch engineChannel, start time.Duration, restore bool) []mpvVariant {
+	switch ch {
+	case channelDoviSoft:
+		safe := iosDoviVariant(start, false)
+		safe.label, safe.noAccel = "杜比软解·直连", true
+		if !restore {
+			return []mpvVariant{safe}
+		}
+		// The gpu-next channel errored; one direct retry of the
+		// restore route, then the safe gpu soft route.
+		direct := iosDoviVariant(start, true)
+		direct.label, direct.noAccel = "杜比P5软解·直连", true
+		return []mpvVariant{direct, safe}
+	case channelProbe:
+		direct := iosProbeVariant(start)
+		direct.label, direct.noAccel = "软解探针·直连", true
+		last := iosDoviVariant(start, false)
+		last.dovi, last.probe, last.noAccel = false, true, true
+		last.label = "软解探针·直连2"
+		return []mpvVariant{direct, last}
+	default:
+		return nil
+	}
+}
+
+// variantNeedsMarker: only the gpu-next restore channel arms the
+// crash marker; soft gpu fallbacks must not blame restore.
+func variantNeedsMarker(v mpvVariant) bool {
+	return v.dovi && v.extra["nanplayer-renderer"] == "gpu-next"
 }

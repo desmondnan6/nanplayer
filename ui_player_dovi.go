@@ -116,6 +116,15 @@ func (v *mpvVideo) resetDolbyVision(mode decodeMode) {
 	v.dvMode = mode
 }
 
+// resetDolbyVisionKeepSoft re-arms detection for a reused P5 soft
+// engine opening another confirmed-P5 episode, without restoring
+// hardware decode or the normal renderer.
+func (v *mpvVideo) resetDolbyVisionKeepSoft(mode decodeMode) {
+	v.dv = dvP5State{}
+	v.dvMode = mode
+	v.probe = false
+}
+
 // checkDolbyVisionP5 runs on the UI thread from state notifications,
 // throttled. It detects once per open, applies the P5 renderer, keeps
 // it applied across surface remounts, and reverts once on error.

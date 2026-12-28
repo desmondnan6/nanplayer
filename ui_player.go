@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	mpv "github.com/arixbit/mygo-player"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/style"
@@ -109,6 +110,17 @@ type playerState struct {
 	// openWatchdogUsed: the 12s open watchdog already spent its one
 	// safe-route retry for this episode (ui_player_iosfallback.go).
 	openWatchdogUsed bool
+	// openProg is the current engine's open evidence (reset on
+	// every attach; vp.Ready is stale across handoffs and covers
+	// Buffering). watchdogSeq invalidates older timers when a
+	// re-arm supersedes them; watchdogPending means a timer
+	// expired in the background and must re-arm on foreground.
+	// doviMarkerGen/Armed guard the crash marker (iosfallback).
+	openProg        openProgress
+	watchdogSeq     uint64
+	watchdogPending bool
+	doviMarkerGen   uint64
+	doviMarkerArmed bool
 	// 顺序播放 / 片头片尾 prefs, loaded at launch, toggled in the
 	// playback menu and persisted.
 	autoNext         bool
@@ -520,6 +532,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 
 var (
 	openPlayerVideo   = openVideo
+	openVariantVideo  = openVideoVariant
 	openFallbackVideo = func(win *mygo.Window, url string, autoplay bool) (videoEngine, error) {
 		return openSystemVideo(win, url, autoplay)
 	}
@@ -568,8 +581,72 @@ func dvPreDetectOpened(opened *playback.Opened) dvPreDetect {
 	return dvPreDetectOf(versions, opened.MediaSourceID, opened.Filename)
 }
 
+// startDoviChannel opens a confirmed-P5 / suspect-DV stream on
+// its soft channel. It reports false only when a reusable P5
+// soft engine is already attached (startEngine reopens it);
+// every other outcome — attached, soft fallback, or visible
+// error — is handled here and never falls through to hardware.
+func (s *shell) startDoviChannel(p *playerState, opened *playback.Opened, autoplay bool, pre dvPreDetect) bool {
+	if old, ok := p.player.(*mpvVideo); !ok || !(pre == dvP5 && old.dvSoft) {
+		if p.player != nil {
+			p.player.Destroy()
+			p.player = nil
+		}
+	}
+	if p.player != nil {
+		return false
+	}
+	// Arm the crash marker only for the confirmed-P5
+	// gpu-next channel. The suspect probe runs on the
+	// safe gpu renderer; arming there made any probe
+	// crash disable restore for no reason.
+	start := time.Duration(p.startPos * float64(time.Second))
+	ch := channelProbe
+	variant := iosProbeVariant(start)
+	if pre == dvP5 {
+		ch = channelDoviSoft
+		variant = iosDoviVariant(start, s.doviRestoreEnabled())
+	}
+	var markerGen uint64
+	if variantNeedsMarker(variant) {
+		markerGen = p.armDoviMarker()
+	}
+	player, err := openVariantVideo(s.win, opened.URL, autoplay, p.live, p.decodeMode, variant)
+	if err == nil && isMPVVideo(player) {
+		s.attachEngine(p, player, autoplay)
+		return true
+	}
+	if player != nil {
+		player.Destroy()
+	}
+	if variantNeedsMarker(variant) {
+		p.clearDoviMarkerGen(markerGen)
+	}
+	// Synchronous open failure must not fall through to
+	// the normal hardware engine below — that would put
+	// videotoolbox on P5/suspect frames. One soft gpu
+	// fallback, then a visible error with retry.
+	fallback := iosWatchdogVariant(ch, start)
+	player, err = openVariantVideo(s.win, opened.URL, autoplay, p.live, p.decodeMode, fallback)
+	if err == nil && isMPVVideo(player) {
+		s.attachEngine(p, player, autoplay)
+		return true
+	}
+	if player != nil {
+		player.Destroy()
+	}
+	p.opening = false
+	if err != nil {
+		p.openErr = playerErrorText(err)
+	} else {
+		p.openErr = "播放打开失败，检查网络后重试"
+	}
+	return true
+}
+
 func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	if s.win == nil {
+		p.clearDoviMarker()
 		p.openErr = "播放器还没准备好"
 		return
 	}
@@ -588,46 +665,39 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	// iOS pre-detection: confirmed P5 opens straight into the soft
 	// restore channel, suspect DV into a soft probe — videotoolbox
 	// must never touch a P5 frame (v0.2.45 crashed in HW first).
+	pre := dvUnknown
 	if runtime.GOOS == "ios" && !p.live {
-		if pre := dvPreDetectOpened(opened); pre == dvP5 || pre == dvSuspect {
-			if old, ok := p.player.(*mpvVideo); ok && !(pre == dvP5 && old.dvSoft) {
-				old.Destroy()
-				p.player = nil
-			}
-			if p.player == nil {
-				// Arm the crash marker only for the confirmed-P5
-				// gpu-next channel. The suspect probe runs on the
-				// safe gpu renderer; arming there made any probe
-				// crash disable restore for no reason.
-				if pre == dvP5 && s.doviRestoreEnabled() {
-					doviMarkerArm()
-				}
-				start := time.Duration(p.startPos * float64(time.Second))
-				variant := iosProbeVariant(start)
-				if pre == dvP5 {
-					variant = iosDoviVariant(start, s.doviRestoreEnabled())
-				}
-				if player, err := openVideoVariant(s.win, opened.URL, autoplay, p.live, p.decodeMode, variant); err == nil && isMPVVideo(player) {
-					s.attachEngine(p, player, autoplay)
-					return
-				}
-				// fall through to the normal engine below
-			}
-		}
+		pre = dvPreDetectOpened(opened)
+	}
+	if (pre == dvP5 || pre == dvSuspect) && s.startDoviChannel(p, opened, autoplay, pre) {
+		return
 	}
 	if video, ok := p.player.(*mpvVideo); ok {
-		// A P5 episode's gpu-next/soft-decode must not leak into the
-		// next episode; detection re-arms for the new open.
-		video.resetDolbyVision(p.decodeMode)
+		keepSoft := pre == dvP5 && video.dvSoft
+		if keepSoft {
+			// Reused P5 soft engine for another P5 episode: keep
+			// soft decode + renderer, only re-arm detection. The
+			// generic reset would restore hardware decode and
+			// put videotoolbox on P5 frames.
+			video.resetDolbyVisionKeepSoft(p.decodeMode)
+			if s.doviRestoreEnabled() {
+				p.armDoviMarker()
+			}
+		} else {
+			// A P5 episode's gpu-next/soft-decode must not leak
+			// into the next episode; detection re-arms.
+			video.resetDolbyVision(p.decodeMode)
+			if softRetry {
+				// The reused engine is still in software mode
+				// from the fallback; restore the configured mode.
+				_ = video.SetHWDec(p.decodeMode.currentHWDecMode())
+			}
+		}
 		video.live = p.live
 		video.dvURL = opened.URL
 		video.dvOpts = mpvOpenOptions(autoplay, p.live, mygo.Network.Status())
-		if softRetry {
-			// The reused engine is still in software mode from the
-			// fallback; restore the configured decode mode.
-			_ = video.SetHWDec(p.decodeMode.currentHWDecMode())
-		}
 		if err := video.Open(opened.URL, video.dvOpts); err != nil {
+			p.clearDoviMarker()
 			p.openErr = playerErrorText(err)
 			s.setPlaybackInactive(true)
 			return
@@ -636,11 +706,13 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		return
 	}
 	if s.pip.separateLayer && s.pip.resigned {
+		p.clearDoviMarker()
 		p.openErr = "回到前台后重试播放"
 		return
 	}
 	player, err := openPlayerVideo(s.win, opened.URL, autoplay, p.live, p.decodeMode)
 	if err != nil {
+		p.clearDoviMarker()
 		if errors.Is(err, errors.ErrUnsupported) {
 			p.openErr = "这个设备上播放器还用不了，在手机上打开试试"
 		} else {
@@ -660,10 +732,180 @@ func isSystemVideo(player videoEngine) bool {
 	return ok && m.isSystemVideo()
 }
 
+// downloadedBytes is the proxy session's upstream byte count,
+// the download-progress evidence for the open watchdog.
+func (p *playerState) downloadedBytes() (int64, bool) {
+	if p.opened == nil {
+		return 0, false
+	}
+	return p.opened.BytesDownloaded()
+}
+
+// engineOpenedState reports whether this engine produced picture.
+// mpv's raw state separates Paused (picture, opened) from
+// Buffering (not opened); videoplayer.State merges them.
+func engineOpenedState(player videoEngine, st videoplayer.State, playRequested bool) bool {
+	if video, ok := player.(*mpvVideo); ok {
+		switch video.lastState {
+		case mpv.StatePlaying, mpv.StatePaused, mpv.StateEnded:
+			return true
+		case mpv.StateBuffering, mpv.StateLoading, mpv.StateIdle, mpv.StateError:
+			return false
+		}
+	}
+	return st.Playing || st.Ended || (st.Ready && !playRequested)
+}
+
+// engineCacheEnd is the furthest cached-range end, buffer
+// progress evidence for the open watchdog.
+func engineCacheEnd(player videoEngine) time.Duration {
+	video, ok := player.(*mpvVideo)
+	if !ok || video.cached == nil {
+		return 0
+	}
+	var end time.Duration
+	for _, r := range video.cached.Peek() {
+		if r.End > end {
+			end = r.End
+		}
+	}
+	return end
+}
+
+// handoffFailed lands a failed engine handoff on the existing
+// error + retry UI instead of a silent black screen.
+func (s *shell) handoffFailed(p *playerState, err error) {
+	p.opening = false
+	if err != nil {
+		p.openErr = playerErrorText(err)
+	} else {
+		p.openErr = "播放打开失败，检查网络后重试"
+	}
+	s.refresh()
+}
+
+// dolbyHandoff recreates the engine as the P5 soft channel after
+// in-play detection. Both opens failing lands on the error UI;
+// the fallback is soft gpu, never the hardware normal engine
+// (videotoolbox must not touch confirmed P5 frames).
+func (s *shell) dolbyHandoff(p *playerState, player videoEngine, engineGeneration uint64, pos time.Duration, paused bool) {
+	if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing || p.opened == nil {
+		return
+	}
+	play := !paused && p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+	variant := iosDoviVariant(pos, s.doviRestoreEnabled())
+	var markerGen uint64
+	if variantNeedsMarker(variant) {
+		markerGen = p.armDoviMarker()
+	}
+	player.Destroy()
+	p.player = nil
+	next, err := openVariantVideo(s.win, p.opened.URL, play, p.live, p.decodeMode, variant)
+	if err == nil && isMPVVideo(next) {
+		p.iosAttempt = 0 // new channel, fresh retry ladder
+		s.attachEngine(p, next, play)
+		s.refresh()
+		return
+	}
+	if next != nil {
+		next.Destroy()
+	}
+	if variantNeedsMarker(variant) {
+		p.clearDoviMarkerGen(markerGen)
+	}
+	// P5 restore channel failed to open: soft gpu, wrong colours
+	// but never hardware on P5 frames, never a dead player.
+	fallback := iosWatchdogVariant(channelDoviSoft, pos)
+	next, err = openVariantVideo(s.win, p.opened.URL, play, p.live, p.decodeMode, fallback)
+	if err == nil && isMPVVideo(next) {
+		p.iosAttempt = 0 // new channel, fresh retry ladder
+		s.attachEngine(p, next, play)
+		s.refresh()
+		return
+	}
+	if next != nil {
+		next.Destroy()
+	}
+	s.handoffFailed(p, err)
+}
+
+// probeClearHandoff recreates the normal engine once the probe
+// clears the stream as not P5. Failure lands on the error UI.
+func (s *shell) probeClearHandoff(p *playerState, player videoEngine, engineGeneration uint64, pos time.Duration, paused bool) {
+	if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing || p.opened == nil {
+		return
+	}
+	p.clearDoviMarker() // not P5: probe did its job
+	play := !paused && p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+	player.Destroy()
+	p.player = nil
+	next, err := openVariantVideo(s.win, p.opened.URL, play, p.live, p.decodeMode, mpvVariant{start: pos})
+	if err == nil && next != nil {
+		p.iosAttempt = 0 // new channel, fresh retry ladder
+		s.attachEngine(p, next, play)
+		s.refresh()
+		return
+	}
+	if next != nil {
+		next.Destroy()
+	}
+	s.handoffFailed(p, err)
+}
+
+// retryDoviChannel walks the soft-only startup-error retries
+// for a P5/probe engine (iosErrorRetries). Exhaustion lands on
+// the visible error UI and clears the crash marker; hardware
+// and the system player are never tried on these frames.
+func (s *shell) retryDoviChannel(p *playerState, ch engineChannel, play bool) {
+	pos := time.Duration(p.startPos * float64(time.Second))
+	if p.vp.Position > pos {
+		pos = p.vp.Position
+	}
+	retries := iosErrorRetries(ch, pos, s.doviRestoreEnabled())
+	for p.iosAttempt < len(retries) {
+		variant := retries[p.iosAttempt]
+		p.iosAttempt++
+		var markerGen uint64
+		if variantNeedsMarker(variant) {
+			markerGen = p.armDoviMarker()
+		}
+		next, err := openVariantVideo(s.win, p.opened.URL, play, p.live, p.decodeMode, variant)
+		if err == nil && isMPVVideo(next) {
+			s.attachEngine(p, next, play)
+			s.refresh()
+			return
+		}
+		if next != nil {
+			next.Destroy()
+		}
+		if variantNeedsMarker(variant) {
+			p.clearDoviMarkerGen(markerGen)
+		}
+	}
+	// Soft retries exhausted. No hardware, no system
+	// player (cannot play P5/MKV): visible error.
+	p.clearDoviMarker()
+	p.opening = false
+	p.openErr = "播放打开失败，检查网络后重试"
+	s.refresh()
+	return
+}
+
 func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) {
 	p.engineGeneration++
 	engineGeneration := p.engineGeneration
 	p.player = player
+	// Per-engine open evidence starts clean: vp keeps the old
+	// engine's Ready/position across a handoff, so the watchdog
+	// and the startup-error ladder must not judge by it.
+	posBaseline := p.vp.Position
+	if start := time.Duration(p.startPos * float64(time.Second)); start > posBaseline {
+		posBaseline = start
+	}
+	bytes, hasBytes := p.downloadedBytes()
+	p.openProg.reset(time.Now(), posBaseline, bytes, hasBytes)
+	p.openProg.cacheEnd = engineCacheEnd(player)
+	p.watchdogPending = false
 	if autoplay {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
 		if p.volumeAdjusted {
@@ -676,76 +918,48 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	win := s.win
 	if video, ok := player.(*mpvVideo); ok && runtime.GOOS == "ios" && !video.dvSoft {
 		video.onDolbyVisionP5 = func(pos time.Duration, paused bool) {
-			if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing || p.opened == nil {
-				return
-			}
-			play := !paused && p.playRequested() && !s.playbackInactive && !p.backgroundPaused
-			if s.doviRestoreEnabled() {
-				doviMarkerArm()
-			}
-			player.Destroy()
-			p.player = nil
-			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, iosDoviVariant(pos, s.doviRestoreEnabled())); err == nil && isMPVVideo(next) {
-				s.attachEngine(p, next, play)
-				s.refresh()
-				return
-			} else if next != nil {
-				next.Destroy()
-			}
-			// P5 channel failed to open: normal engine, wrong
-			// colours but never a black screen / dead player.
-			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, mpvVariant{start: pos}); err == nil {
-				s.attachEngine(p, next, play)
-				s.refresh()
-			}
+			s.dolbyHandoff(p, player, engineGeneration, pos, paused)
 		}
 	}
 	if video, ok := player.(*mpvVideo); ok && video.probe {
 		video.onProbeClear = func(pos time.Duration, paused bool) {
-			if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing || p.opened == nil {
-				return
-			}
-			doviMarkerClear() // not P5: probe did its job
-			play := !paused && p.playRequested() && !s.playbackInactive && !p.backgroundPaused
-			player.Destroy()
-			p.player = nil
-			if next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, mpvVariant{start: pos}); err == nil {
-				s.attachEngine(p, next, play)
-				s.refresh()
-			}
+			s.probeClearHandoff(p, player, engineGeneration, pos, paused)
 		}
 	}
 	if video, ok := player.(*mpvVideo); ok && video.dvSoft {
+		markerGen := p.doviMarkerGen
 		go func() {
 			time.Sleep(15 * time.Second)
-			// Only clear if this engine is still the live one;
-			// an unconditional clear could wipe a marker armed
-			// by a newer P5 engine in the meantime.
+			// Only clear this arm, and only if this engine is
+			// still live: a newer P5 engine's marker must survive.
 			s.update(func() {
 				if s.player == p && p.player == player && p.engineGeneration == engineGeneration {
-					doviMarkerClear()
+					p.clearDoviMarkerGen(markerGen)
 				}
 			})
 		}()
 	}
-	// Open watchdog (iOS): an engine that never reaches Ready and
-	// never errors (probe waiting on track-list notifications that
-	// stop arriving, demuxer stall) used to sit on 正在打开…
-	// forever. After the timeout, retry once on the safe route,
-	// then fail visibly with diagnostics. See iosfallback.
+	// Open watchdog (iOS): an engine that never opens, never
+	// progresses and never errors (probe waiting on track-list
+	// notifications that stop arriving, demuxer stall) used to
+	// sit on 正在打开… forever. After the timeout, retry once
+	// on the channel's safe route, then fail visibly with
+	// diagnostics. See iosfallback.
 	if runtime.GOOS == "ios" && isMPVVideo(player) && !p.live {
-		go func() {
-			time.Sleep(openWatchdogTimeout)
-			s.update(func() {
-				s.openWatchdogFired(p, player, engineGeneration)
-			})
-		}()
+		s.armOpenWatchdog(p, player, engineGeneration)
 	}
 	player.OnState(func(st videoplayer.State) {
 		// OnState is on the UI thread. Position-only updates stay local to the slider and overlay.
 		if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing {
 			return
 		}
+		// Per-engine open evidence for the watchdog/ladder. This
+		// runs before the vp==st early return below: identical
+		// buffering states can still carry download progress.
+		bytes, hasBytes := p.downloadedBytes()
+		p.openProg.note(time.Now(), st.Ready,
+			engineOpenedState(player, st, p.playRequested()),
+			st.Position, engineCacheEnd(player), bytes, hasBytes)
 		// A loadfile command can succeed before the demuxer opens the stream.
 		// Fall back once, before playback starts, without reopening the session.
 		system := isSystemVideo(player)
@@ -757,6 +971,12 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				return
 			}
 		}
+		if st.Error != "" {
+			// The process is alive to report this error, so it
+			// was not a gpu-next crash: the marker must not leak
+			// (covers Ready-then-error, which skips the ladder).
+			p.clearDoviMarker()
+		}
 		if st.Error != "" && s.pip.active && s.pip.separateLayer {
 			s.setPlaybackInactive(true)
 		}
@@ -764,11 +984,14 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		if backgroundEngineError {
 			// A native player can fail after the app has been hidden, even when
 			// it was already Ready. Keep the proxy session for URL reuse.
+			// It did not crash, so the P5 marker must not survive
+			// into a later launch if the app dies in background.
+			p.clearDoviMarker()
 			p.recoveryRequested = true
 			p.engineGeneration++
 			player.Destroy()
 			p.player = nil
-		} else if st.Error != "" && !p.vp.Ready {
+		} else if st.Error != "" && !p.openProg.ready {
 			if !system && p.opened != nil && !s.playbackInactive {
 				play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
 				if video, ok := player.(*mpvVideo); ok {
@@ -776,16 +999,24 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 						p.playDiag = diag + "\n客户端标识: " + mediaserver.ClientIdentity()
 					}
 				}
+				ch := playerChannel(player)
 				player.Destroy()
 				p.player = nil
 				// iOS: walk the mpv variant ladder (直连/软解/零拷贝)
 				// before the system player, which cannot play
 				// MKV/P5 at all. See ui_player_iosfallback.go.
+				// P5/probe engines get soft-only retries instead:
+				// the normal ladder starts with hardware decode,
+				// which must never touch P5/suspect frames.
+				if runtime.GOOS == "ios" && isMPVVideo(player) && ch != channelNormal {
+					s.retryDoviChannel(p, ch, play)
+					return
+				}
 				if runtime.GOOS == "ios" && isMPVVideo(player) {
 					variants := iosMPVVariants(p.decodeMode, p.live)
 					for p.iosAttempt+1 < len(variants) {
 						p.iosAttempt++
-						next, err := openVideoVariant(win, p.opened.URL, play, p.live, p.decodeMode, variants[p.iosAttempt])
+						next, err := openVariantVideo(win, p.opened.URL, play, p.live, p.decodeMode, variants[p.iosAttempt])
 						if err == nil && isMPVVideo(next) {
 							s.attachEngine(p, next, play)
 							s.refresh()
@@ -814,11 +1045,15 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 					s.refresh()
 					return
 				}
+				// Ladder exhausted: no engine remains, and the
+				// P5 crash marker must not leak to the next launch.
+				p.clearDoviMarker()
 				p.opened.Close()
 				p.opened = nil
 				p.openedReady = false
 				p.recoveryRequested = false
 			} else {
+				p.clearDoviMarker()
 				player.Destroy()
 				p.player = nil
 				if p.opened != nil {
@@ -890,22 +1125,98 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	})
 }
 
+// armOpenWatchdog (re)arms the open watchdog for this engine.
+// Each arm bumps watchdogSeq so a superseded timer cannot fire
+// against the new window's baselines. Scheduling is iOS-only;
+// the seq/pending bookkeeping runs everywhere so foreground
+// re-arm logic stays testable and harmless on Android.
+func (s *shell) armOpenWatchdog(p *playerState, player videoEngine, engineGeneration uint64) {
+	p.watchdogSeq++
+	seq := p.watchdogSeq
+	p.watchdogPending = false
+	p.openProg.rearm(time.Now())
+	if runtime.GOOS != "ios" {
+		return
+	}
+	go func() {
+		time.Sleep(openWatchdogTimeout)
+		s.update(func() {
+			if p.watchdogSeq == seq {
+				s.openWatchdogFired(p, player, engineGeneration)
+			}
+		})
+	}()
+}
+
+// maybeRearmOpenWatchdog re-arms after foreground/resume when the
+// current engine still has not opened: a timer that expired in
+// the background was deferred, not spent, and a wedged engine
+// does not satisfy playbackNeedsRecovery.
+func (s *shell) maybeRearmOpenWatchdog(p *playerState) {
+	if p == nil || p.closing || p.live || p.player == nil || p.opened == nil ||
+		p.openProg.opened || p.openErr != "" || p.vp.Error != "" || !isMPVVideo(p.player) {
+		return
+	}
+	s.armOpenWatchdog(p, p.player, p.engineGeneration)
+}
+
 // openWatchdogFired runs on the UI thread openWatchdogTimeout after
-// an iOS engine attached. Still not Ready and no error: the engine
-// is wedged. Retry once on the safe route (HW + gpu, direct); a
-// second timeout fails visibly with diagnostics + retry button
-// instead of an endless black 正在打开… screen.
+// an iOS engine attached/re-armed. Judged by this engine's own
+// open evidence (openProg), not vp.Ready: Buffering-then-silence
+// and stale Ready from a previous engine both used to pass.
+// Progress re-arms another window (slow network); background
+// defers to foreground; wedged retries once on the channel's
+// safe route, then fails visibly with diagnostics + retry.
 func (s *shell) openWatchdogFired(p *playerState, player videoEngine, engineGeneration uint64) {
 	same := s.player == p && p.player == player && p.engineGeneration == engineGeneration
-	if !openWatchdogDue(same, p.vp.Ready, p.vp.Error != "" || p.openErr != "", p.closing, p.backgroundPaused) {
+	if same {
+		// Sample live evidence the notifications may have missed:
+		// download bytes, cache range, and mpv's own snapshot.
+		now := time.Now()
+		bytes, hasBytes := p.downloadedBytes()
+		pos, cacheEnd := p.vp.Position, engineCacheEnd(player)
+		ready, opened := p.openProg.ready, p.openProg.opened
+		if video, ok := player.(*mpvVideo); ok && video.Player != nil {
+			snap := video.Snapshot()
+			if snap.Position > pos {
+				pos = snap.Position
+			}
+			switch snap.State {
+			case mpv.StatePlaying, mpv.StatePaused, mpv.StateEnded:
+				ready, opened = true, true
+			case mpv.StateBuffering:
+				ready = true
+			}
+			for _, r := range snap.CachedRanges {
+				if r.End > cacheEnd {
+					cacheEnd = r.End
+				}
+			}
+		}
+		p.openProg.sample(now, ready, opened, pos, cacheEnd, bytes, hasBytes)
+	}
+	switch watchdogDecision(same, p.openProg.opened, p.openProg.progressed(),
+		p.vp.Error != "" || p.openErr != "", p.closing,
+		p.backgroundPaused || s.playbackInactive) {
+	case watchdogNone:
+		p.watchdogPending = false
+		return
+	case watchdogDefer:
+		// Background expiry is not spent: foreground re-arms.
+		p.watchdogPending = true
+		return
+	case watchdogRearm:
+		s.armOpenWatchdog(p, player, engineGeneration)
 		return
 	}
 	if p.opened == nil || s.win == nil {
+		p.watchdogPending = false
 		return
 	}
+	p.watchdogPending = false
 	// Whatever channel wedged, its crash marker must not leak into
 	// the next launch and disable restore again.
-	doviMarkerClear()
+	p.clearDoviMarker()
 	if video, ok := player.(*mpvVideo); ok {
 		if diag := video.diagText(); diag != "" {
 			p.playDiag = diag + "\n客户端标识: " + mediaserver.ClientIdentity()
@@ -916,12 +1227,18 @@ func (s *shell) openWatchdogFired(p *playerState, player videoEngine, engineGene
 	if p.vp.Position > pos {
 		pos = p.vp.Position
 	}
+	if p.openProg.pos > pos {
+		pos = p.openProg.pos
+	}
+	ch := playerChannel(player)
 	player.Destroy()
 	p.player = nil
 	p.opening = false
 	if !p.openWatchdogUsed {
 		p.openWatchdogUsed = true
-		if next, err := openVideoVariant(s.win, p.opened.URL, play, p.live, p.decodeMode, iosSafeVariant(pos)); err == nil && isMPVVideo(next) {
+		variant := iosWatchdogVariant(ch, pos)
+		if next, err := openVariantVideo(s.win, p.opened.URL, play, p.live, p.decodeMode, variant); err == nil && isMPVVideo(next) {
+			p.iosAttempt = 0 // new channel route, fresh retry ladder
 			s.attachEngine(p, next, play)
 			s.refresh()
 			return
@@ -1080,9 +1397,16 @@ func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool)
 		}
 		p.recorder = nil
 	}
+	// The episode ended without crashing, so the P5 marker clears
+	// unconditionally: player==nil (ladder exhausted, handoff
+	// failed) and PiP keepEngine episode switches used to leak it
+	// into the next launch. A newer engine arms a fresh
+	// generation afterwards; stale timers carry the old one.
+	p.clearDoviMarker()
+	p.watchdogPending = false
+	p.watchdogSeq++ // invalidate any armed open-watchdog timer
 	if p.player != nil && !keepEngine {
 		p.engineGeneration++
-		doviMarkerClear() // normal close: P5 channel did not crash
 		p.player.Destroy()
 		p.player = nil
 	}
@@ -1577,6 +1901,9 @@ func (s *shell) resumeInterruptedPlayback(p *playerState) {
 		p.player.Play()
 		p.updateScreenAwake(true, mygo.Power.KeepAwake)
 		s.syncPiP(p)
+		// Resuming an engine that never opened: its watchdog may
+		// have expired (deferred) in the background. Re-arm.
+		s.maybeRearmOpenWatchdog(p)
 		return
 	}
 	// There is no usable engine/session left, so resolve the same episode.
